@@ -1,0 +1,43 @@
+name: Socket measurements
+description: Multimeter readings of the VDS cable or socket (needed before anyone wires an AD5X adapter). See PROTOCOL.md, open question 4.
+title: "Socket measurements: <printer or VDS side>"
+labels: ["pinout"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Measure with nothing plugged in. Printer side: printer on. VDS side: VDS on its own power, unplugged from the printer.
+        Number the pins as you like, but say how (a photo helps a lot).
+  - type: dropdown
+    id: side
+    attributes:
+      label: Which side
+      options:
+        - Creator 5 VDS socket (printer side)
+        - VDS cable / socket (VDS side)
+        - AD5X IFS socket (for comparison)
+    validations:
+      required: true
+  - type: textarea
+    id: readings
+    attributes:
+      label: Readings
+      description: For each pin, the DC voltage against GND, and which pin is GND (continuity to frame / PSU negative).
+      placeholder: |
+        Pin 1: GND
+        Pin 2: 24.1 V
+        Pin 3: 3.3 V steady
+        Pin 4: 0 V
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: chips
+    attributes:
+      label: Chips near the socket
+      description: Markings on any small 8-pin chip next to the socket (MAX485, SP3485 and similar mean RS-485).
+  - type: textarea
+    id: photos
+    attributes:
+      label: Photos
+      description: Socket, cable and board around the socket.

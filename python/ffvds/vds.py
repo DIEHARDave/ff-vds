@@ -1,0 +1,651 @@
+# ff-vds: Flashforge VDS filament dryer support for Klipper
+#
+# Talks to a Flashforge VDS over its serial link (115200 8N1, ASCII
+# G-code-like commands, one reply line per command). Protocol details are in
+# PROTOCOL.md. The protocol was reverse engineered from the Creator 5 stock
+# screen firmware and has not been tested on hardware yet.
+#
+# Runs on Zmod (ff_vds.py at the top of the repository) and Kiln OS
+# (extras/ff_vds.py). Serial I/O uses only the standard library: termios for
+# /dev/tty* ports, usbfs for USB-serial chips on kernels without drivers
+# (Kiln OS on the AD5X), named usb:<port>.
+#
+# Copyright (C) 2026 DIEHARDave
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import logging
+import os
+import queue
+import threading
+import time
+
+from .transport import serial_port, usb_serial
+from .transport.serial_port import SerialError
+
+LOG = logging.getLogger('ff_vds')
+
+# The Creator 5 has a VDS socket wired to this UART.
+C5_PORT = '/dev/ttyS3'
+C5_MARKERS = ('/usr/data/config/rw/general.json',)
+ZMOD_GIT_CONFIG = '/usr/data/zmod/zmod/.git/config'
+KILN_VERSION_FILES = ('/etc/kiln-version', '/etc/ad5x-version')
+STOCK_SCREEN = 'firmwareExe'
+
+CHAMBER_IDS = {'A': 0, 'B': 1}
+STATE_NAMES = {2: 'drying', 1: 'dehumidifying'}
+FAULT_NAMES = ('temp_humidity_sensor', 'temperature_sensor',
+               'heater', 'fan')
+# Error codes the stock screen shows for each fault (E002..E009)
+FAULT_CODES = {'A': ('E002', 'E003', 'E004', 'E005'),
+               'B': ('E006', 'E007', 'E008', 'E009')}
+CONFIG_KEYS = 'ABCDEFGHIJ'
+CONFIG_BOOL_KEYS = 'CD'
+# Commands never sent through VDS_SEND
+BLOCKED_RAW = ('M17',)          # enters the VDS bootloader
+CONFIRM_RAW = ('M20',)          # factory reset
+
+
+######################################################################
+# Protocol helpers (no Klipper dependencies, unit tested in test_vds.py)
+######################################################################
+
+def build_dry(chamber, temp, minutes):
+    return "M10 C%d L%d S%d" % (chamber, temp, minutes)
+
+def build_stop(chamber):
+    return "M11 C%d" % (chamber,)
+
+def build_dry_stored(chamber):
+    return "M12 C%d" % (chamber,)
+
+def build_auto_dehumidify(chamber, enable):
+    return "M13 C%d L%d" % (chamber, 1 if enable else 0)
+
+def build_set_config(cfg):
+    parts = ["M21"]
+    for key in CONFIG_KEYS:
+        val = cfg[key]
+        if key in CONFIG_BOOL_KEYS:
+            val = 1 if val else 0
+        parts.append("%s%d" % (key, val))
+    return " ".join(parts)
+
+def reply_ok(line):
+    return line is not None and 'ok.' in line
+
+def _to_int(tok):
+    return int(tok.strip(), 10)
+
+def parse_status(line):
+    """Parse an M14 reply. Returns a dict, or None if the frame is unusable.
+
+    Format: M14 ok. <comm_fault> A:<v0> <v1>..<v10> B:<v0> <v1>..<v10>
+    """
+    if line is None:
+        return None
+    line = line.strip()
+    if 'Boot' in line:
+        return {'bootloader': True}
+    toks = line.split()
+    if len(toks) < 3 or toks[0] != 'M14' or toks[1] != 'ok.':
+        return None
+    out = {'bootloader': False, 'comm_fault': False, 'chambers': {}}
+    idx = 2
+    if not (toks[idx].startswith('A:') or toks[idx].startswith('B:')):
+        out['comm_fault'] = _to_int(toks[idx]) != 0
+        idx += 1
+    current = None
+    for tok in toks[idx:]:
+        if tok.startswith('A:') or tok.startswith('B:'):
+            current = tok[0]
+            vals = out['chambers'].setdefault(current, [])
+            if len(tok) > 2:
+                vals.append(_to_int(tok[2:]))
+        elif current is not None and len(out['chambers'][current]) <= 10:
+            out['chambers'][current].append(_to_int(tok))
+    for name in ('A', 'B'):
+        vals = out['chambers'].get(name)
+        if vals is None or len(vals) < 11:
+            return None   # the stock firmware drops incomplete frames too
+    return out
+
+def chamber_from_values(name, vals):
+    state = STATE_NAMES.get(vals[1], 'idle')
+    faults = [FAULT_NAMES[i] for i in range(4) if vals[7 + i]]
+    codes = [FAULT_CODES[name][i] for i in range(4) if vals[7 + i]]
+    return {
+        'state': state,
+        'drying': vals[1] == 2,
+        'dehumidifying': vals[1] == 1,
+        'humidity': vals[2],
+        'temperature': vals[3],
+        'remaining_minutes': vals[4],
+        'faults': faults,
+        'fault_codes': codes,
+        # Not identified yet (see PROTOCOL.md): v0, v5, v6
+        'unknown_v0': vals[0],
+        'unknown_v5': vals[5],
+        'unknown_v6': vals[6],
+        'raw': list(vals[:11]),
+    }
+
+def parse_config(line):
+    """Parse an M22 reply: M22 ok. a b c d e f g h i j"""
+    if line is None:
+        return None
+    toks = line.strip().split()
+    if len(toks) < 6 or toks[0] != 'M22' or toks[1] != 'ok.':
+        return None
+    vals = [_to_int(t) for t in toks[2:12]]
+    cfg = {}
+    for key, val in zip(CONFIG_KEYS, vals):
+        cfg[key] = bool(val) if key in CONFIG_BOOL_KEYS else val
+    if len(cfg) != len(CONFIG_KEYS):
+        return None
+    return cfg
+
+def parse_version(line):
+    """Parse an M16 reply: M16 ok. V<version>_<suffix>"""
+    if line is None or 'M16 ok.' not in line:
+        return None
+    pos = line.find('V', line.find('M16 ok.') + 7)
+    if pos < 0:
+        return None
+    ver = line[pos:].strip()
+    if '_' in ver:
+        ver = ver[:ver.find('_')]
+    return ver
+
+
+def detect_model(git_config=ZMOD_GIT_CONFIG, markers=C5_MARKERS,
+                 kiln_files=KILN_VERSION_FILES):
+    """Return 'c5', 'ad5x' or None for the printer this runs on."""
+    # Kiln OS runs on the AD5X only (the Creator 5 port is not released)
+    if any(os.path.exists(k) for k in kiln_files):
+        return 'ad5x'
+    try:
+        with open(git_config) as f:
+            text = f.read()
+        if 'z_c5pro' in text:
+            return 'c5'
+        if 'z_ad5x' in text:
+            return 'ad5x'
+    except (IOError, OSError):
+        pass
+    if any(os.path.exists(m) for m in markers):
+        return 'c5'
+    return None
+
+def list_ports():
+    """[(path, description)] of serial ports a VDS adapter could be on."""
+    out = []
+    try:
+        ports = serial_port.usb_serial_ports() + usb_serial.usb_ports()
+        for path, vid, pid, product in ports:
+            out.append((path, "%s:%s %s" % (vid, pid, product)))
+    except Exception as e:  # no usbfs access, unusual sysfs
+        out.append(("usb:", "USB ports not readable (%s)" % (e,)))
+    return out
+
+def stock_screen_running(proc='/proc'):
+    """True if Flashforge's stock screen program is running. It opens the
+    VDS port itself, and two programs on one UART corrupt each other."""
+    try:
+        pids = [p for p in os.listdir(proc) if p.isdigit()]
+    except OSError:
+        return False
+    for pid in pids:
+        try:
+            with open(os.path.join(proc, pid, 'cmdline'), 'rb') as f:
+                args = f.read().split(b'\0')
+        except (IOError, OSError):
+            continue
+        # Zmod may start it under gdb, so look at every argument
+        for a in args:
+            if os.path.basename(a.decode('utf-8', 'replace')) == STOCK_SCREEN:
+                return True
+    return False
+
+
+######################################################################
+# Temperature sensor glue ([temperature_sensor] with sensor_type: ff_vds)
+######################################################################
+
+class VDSTemperatureSensor:
+    def __init__(self, config, vds):
+        self.vds = vds
+        self.chamber = config.getchoice('vds_chamber', {'A': 'A', 'B': 'B'})
+        self.callback = None
+        vds.sensors.append(self)
+
+    def setup_minmax(self, min_temp, max_temp):
+        pass
+
+    def setup_callback(self, callback):
+        self.callback = callback
+
+    def get_report_time_delta(self):
+        return self.vds.poll_interval
+
+    def report(self, read_time, chamber_status):
+        if self.callback is not None and chamber_status is not None:
+            self.callback(read_time, float(chamber_status['temperature']))
+
+
+######################################################################
+# Main object
+######################################################################
+
+class VDS:
+    def __init__(self, config, platform='klipper'):
+        self.printer = config.get_printer()
+        self.reactor = self.printer.get_reactor()
+        self.gcode = self.printer.lookup_object('gcode')
+        self.platform = platform
+        self.model = detect_model()
+        port = config.get('serial', 'auto')
+        setup_error = None
+        if port == 'auto':
+            if self.model == 'c5':
+                port = C5_PORT
+            else:
+                # Not fatal: Klipper must still start when the plugin is
+                # enabled before the adapter is configured.
+                port = None
+                setup_error = (
+                    "set 'serial:' in [ff_vds]: /dev/ttyUSB0 (or a "
+                    "/dev/serial/by-id path) with a USB serial driver, "
+                    "usb:<vid>:<pid> such as usb:1a86:7523 without one "
+                    "(Kiln OS). VDS_PORTS lists them. Only the Creator 5 "
+                    "has a known VDS socket.")
+        self.port = port
+        self.allow_stock_screen = config.getboolean('allow_stock_screen',
+                                                    False)
+        self.log_traffic = config.getboolean('log_traffic', True)
+        self.last_status_line = None
+        self.baud = config.getint('baud', 115200)
+        self.poll_interval = config.getfloat('poll_interval', 2., minval=0.1)
+        self.timeout = config.getfloat('timeout', 2., above=0.)
+        self.max_temp = config.getint('max_temp', 85, minval=30, maxval=85)
+        self.max_minutes = config.getint('max_minutes', 48 * 60, minval=1)
+        self.sensors = []
+        self.queue = queue.Queue()
+        self.thread = None
+        self.running = False
+        self.ser = None
+        self.status = {
+            'connected': False, 'bootloader': False, 'comm_fault': False,
+            'version': None, 'last_update': 0., 'error': setup_error,
+            'chamber_a': None, 'chamber_b': None, 'config': None,
+            'port': self.port, 'model': self.model, 'raw_status': None,
+            'platform': platform,
+        }
+        heaters = self.printer.load_object(config, 'heaters')
+        heaters.add_sensor_factory(
+            'ff_vds', lambda cfg: VDSTemperatureSensor(cfg, self))
+        self.printer.register_event_handler('klippy:ready', self._start)
+        self.printer.register_event_handler('klippy:disconnect', self._stop)
+        gc = self.gcode
+        gc.register_command('VDS_STATUS', self.cmd_VDS_STATUS,
+                            desc=self.cmd_VDS_STATUS_help)
+        gc.register_command('VDS_DRY', self.cmd_VDS_DRY,
+                            desc=self.cmd_VDS_DRY_help)
+        gc.register_command('VDS_STOP', self.cmd_VDS_STOP,
+                            desc=self.cmd_VDS_STOP_help)
+        gc.register_command('VDS_DRY_STORED', self.cmd_VDS_DRY_STORED,
+                            desc=self.cmd_VDS_DRY_STORED_help)
+        gc.register_command('VDS_AUTO_DEHUMIDIFY',
+                            self.cmd_VDS_AUTO_DEHUMIDIFY,
+                            desc=self.cmd_VDS_AUTO_DEHUMIDIFY_help)
+        gc.register_command('VDS_VERSION', self.cmd_VDS_VERSION,
+                            desc=self.cmd_VDS_VERSION_help)
+        gc.register_command('VDS_CONFIG', self.cmd_VDS_CONFIG,
+                            desc=self.cmd_VDS_CONFIG_help)
+        gc.register_command('VDS_SET_CONFIG', self.cmd_VDS_SET_CONFIG,
+                            desc=self.cmd_VDS_SET_CONFIG_help)
+        gc.register_command('VDS_FACTORY_RESET', self.cmd_VDS_FACTORY_RESET,
+                            desc=self.cmd_VDS_FACTORY_RESET_help)
+        gc.register_command('VDS_SEND', self.cmd_VDS_SEND,
+                            desc=self.cmd_VDS_SEND_help)
+        gc.register_command('VDS_REPORT', self.cmd_VDS_REPORT,
+                            desc=self.cmd_VDS_REPORT_help)
+        gc.register_command('VDS_PORTS', self.cmd_VDS_PORTS,
+                            desc=self.cmd_VDS_PORTS_help)
+
+    # ------------------------------------------------------------------
+    # Worker thread (all serial I/O happens here)
+    # ------------------------------------------------------------------
+    def _start(self):
+        if self.thread is not None:
+            return
+        if self.port is None:
+            LOG.warning("ff_vds: %s", self.status['error'])
+            return
+        self.running = True
+        self.thread = threading.Thread(target=self._worker, name='vds')
+        self.thread.daemon = True
+        self.thread.start()
+        self._enqueue(['M16'], self._on_version, quiet=True)
+
+    def _stop(self):
+        self.running = False
+        self.queue.put(None)
+        if self.thread is not None:
+            self.thread.join(2.)
+            self.thread = None
+        self._close()
+
+    def _open(self):
+        if self.ser is not None:
+            return True
+        if not self.allow_stock_screen and stock_screen_running():
+            self._post_status(
+                error="the stock screen (%s) is running and owns the VDS "
+                      "port; use HelixScreen/headless, or set "
+                      "allow_stock_screen: True" % (STOCK_SCREEN,),
+                connected=False)
+            return False
+        try:
+            port = usb_serial.make_port(self.port, self.baud)
+            port.open()
+            self.ser = port
+            return True
+        except (SerialError, OSError) as e:
+            self._post_status(error="open %s: %s" % (self.port, e),
+                              connected=False)
+            self.ser = None
+            return False
+
+    def _readline(self, timeout):
+        """One reply line (bytes without the line end), b'' on timeout."""
+        deadline = time.monotonic() + timeout
+        buf = bytearray()
+        while b'\n' not in buf:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            buf += self.ser.read(256, remaining)
+        line = bytes(buf).split(b'\n', 1)[0]
+        return line.rstrip(b'\r')
+
+    def _close(self):
+        if self.ser is not None:
+            try:
+                self.ser.close()
+            except Exception:
+                pass
+            self.ser = None
+
+    def _transact(self, cmd):
+        """Send one command, return the reply line or None."""
+        for attempt in range(2):
+            if not self._open():
+                return None
+            try:
+                self.ser.flush_input()
+                self.ser.write((cmd + "\n").encode('ascii'), self.timeout)
+                raw = self._readline(self.timeout)
+            except (SerialError, OSError) as e:
+                LOG.info("ff_vds: %s failed: %s", cmd, e)
+                self._close()
+                raw = b''
+            line = raw.decode('ascii', 'replace').strip()
+            if self.log_traffic and cmd != 'M14':
+                LOG.info("ff_vds: >> %s  << %s", cmd, line or '(no reply)')
+            if line:
+                return line
+            if attempt == 0:
+                time.sleep(0.1)
+        return None
+
+    def _worker(self):
+        next_poll = 0.
+        while self.running:
+            wait = max(0., next_poll - time.time())
+            try:
+                item = self.queue.get(timeout=wait)
+            except queue.Empty:
+                item = 'poll'
+            if item is None:
+                break
+            if item == 'poll':
+                next_poll = time.time() + self.poll_interval
+                line = self._transact('M14')
+                self._handle_status(line)
+                continue
+            cmds, callback, quiet = item
+            replies = [self._transact(c) for c in cmds]
+            self.reactor.register_async_callback(
+                (lambda e, c=cmds, r=replies, cb=callback, q=quiet:
+                 cb(c, r, q)))
+
+    def _enqueue(self, cmds, callback=None, quiet=False):
+        if self.port is None:
+            raise self.gcode.error("ff_vds: " + self.status['error'])
+        if self.thread is None:
+            raise self.gcode.error("VDS not started (Klipper not ready)")
+        self.queue.put((list(cmds), callback or self._on_generic, quiet))
+
+    # ------------------------------------------------------------------
+    # Results, run in the reactor thread
+    # ------------------------------------------------------------------
+    def _post_status(self, **kw):
+        self.reactor.register_async_callback(
+            lambda e: self.status.update(kw))
+
+    def _handle_status(self, line):
+        # Status polls are frequent; log the raw line only when it changes
+        if self.log_traffic and line != self.last_status_line:
+            LOG.info("ff_vds: M14 << %s", line)
+        self.last_status_line = line
+        parsed = parse_status(line)
+        now_info = {}
+        if line is None:
+            now_info = {'connected': False,
+                        'error': 'no reply from VDS on %s' % (self.port,)}
+        elif parsed is None:
+            now_info = {'connected': True,
+                        'error': 'unparsed status: %s' % (line[:120],)}
+        elif parsed.get('bootloader'):
+            now_info = {'connected': True, 'bootloader': True, 'error': None}
+        else:
+            now_info = {
+                'connected': True, 'bootloader': False, 'error': None,
+                'comm_fault': parsed['comm_fault'],
+                'chamber_a': chamber_from_values('A', parsed['chambers']['A']),
+                'chamber_b': chamber_from_values('B', parsed['chambers']['B']),
+            }
+
+        now_info['raw_status'] = line
+
+        def apply(eventtime, info=now_info):
+            self.status.update(info)
+            if 'chamber_a' in info:
+                self.status['last_update'] = eventtime
+                for s in self.sensors:
+                    s.report(eventtime, self.status['chamber_' +
+                                                    s.chamber.lower()])
+        self.reactor.register_async_callback(apply)
+
+    def _on_generic(self, cmds, replies, quiet):
+        for cmd, rep in zip(cmds, replies):
+            if rep is None:
+                self.gcode.respond_info("VDS: %s -> no reply" % (cmd,))
+            elif not quiet or not reply_ok(rep):
+                self.gcode.respond_info("VDS: %s -> %s" % (cmd, rep))
+
+    def _on_version(self, cmds, replies, quiet):
+        ver = parse_version(replies[0])
+        if ver is not None:
+            self.status['version'] = ver
+        if not quiet:
+            self.gcode.respond_info("VDS firmware: %s (raw: %s)"
+                                    % (ver, replies[0]))
+
+    def _on_config(self, cmds, replies, quiet):
+        cfg = parse_config(replies[-1])
+        if cfg is None:
+            self.gcode.respond_info("VDS: could not read config (%s)"
+                                    % (replies[-1],))
+            return
+        self.status['config'] = cfg
+        if not quiet:
+            self.gcode.respond_info(
+                "VDS config: humidity A=%(A)d B=%(B)d sound(C)=%(C)d "
+                "notify(D)=%(D)d PLA %(E)dC/%(F)dmin PETG %(G)dC/%(H)dmin "
+                "ABS %(I)dC/%(J)dmin" % cfg)
+
+    # ------------------------------------------------------------------
+    # G-code commands
+    # ------------------------------------------------------------------
+    def _get_chambers(self, gcmd, allow_both=True):
+        name = gcmd.get('CHAMBER', 'A').upper()
+        if name == 'BOTH' and allow_both:
+            return [0, 1], 'BOTH'
+        if name not in CHAMBER_IDS:
+            raise gcmd.error("CHAMBER must be A, B%s"
+                             % (" or BOTH" if allow_both else ""))
+        return [CHAMBER_IDS[name]], name
+
+    cmd_VDS_STATUS_help = "Report Flashforge VDS dryer status"
+    def cmd_VDS_STATUS(self, gcmd):
+        st = self.status
+        lines = ["VDS on %s: %s" % (self.port, "connected" if st['connected']
+                                    else "not connected")]
+        if st['error']:
+            lines.append("error: %s" % (st['error'],))
+        if st['bootloader']:
+            lines.append("VDS is in bootloader mode (needs firmware)")
+        if st['comm_fault']:
+            lines.append("VDS reports E001 screen communication fault")
+        for name in ('A', 'B'):
+            ch = st['chamber_' + name.lower()]
+            if ch is None:
+                continue
+            txt = ("Chamber %s: %s, %dC, %d%% RH" % (
+                name, ch['state'], ch['temperature'], ch['humidity']))
+            if ch['drying']:
+                txt += ", %d:%02d left" % (ch['remaining_minutes'] // 60,
+                                           ch['remaining_minutes'] % 60)
+            if ch['fault_codes']:
+                txt += ", FAULT %s" % (" ".join(ch['fault_codes']),)
+            lines.append(txt)
+        if st['version']:
+            lines.append("firmware %s" % (st['version'],))
+        gcmd.respond_info("\n".join(lines))
+
+    cmd_VDS_DRY_help = ("Start drying: VDS_DRY CHAMBER=A|B|BOTH TEMP=<C> "
+                        "MINUTES=<min>")
+    def cmd_VDS_DRY(self, gcmd):
+        ids, name = self._get_chambers(gcmd)
+        temp = gcmd.get_int('TEMP', minval=20, maxval=self.max_temp)
+        minutes = gcmd.get_int('MINUTES', minval=1, maxval=self.max_minutes)
+        chamber = 2 if name == 'BOTH' else ids[0]
+        self._enqueue([build_dry(chamber, temp, minutes)])
+        gcmd.respond_info("VDS: drying chamber %s at %dC for %d min"
+                          % (name, temp, minutes))
+
+    cmd_VDS_STOP_help = "Stop drying: VDS_STOP CHAMBER=A|B|BOTH"
+    def cmd_VDS_STOP(self, gcmd):
+        ids, name = self._get_chambers(gcmd)
+        self._enqueue([build_stop(i) for i in ids])
+
+    cmd_VDS_DRY_STORED_help = ("EXPERIMENTAL: start drying with the VDS's "
+                               "stored settings (M12)")
+    def cmd_VDS_DRY_STORED(self, gcmd):
+        ids, name = self._get_chambers(gcmd)
+        self._enqueue([build_dry_stored(i) for i in ids])
+
+    cmd_VDS_AUTO_DEHUMIDIFY_help = ("Auto-dehumidification on/off: "
+                                    "VDS_AUTO_DEHUMIDIFY CHAMBER=A|B|BOTH "
+                                    "ENABLE=0|1")
+    def cmd_VDS_AUTO_DEHUMIDIFY(self, gcmd):
+        ids, name = self._get_chambers(gcmd)
+        enable = gcmd.get_int('ENABLE', minval=0, maxval=1)
+        self._enqueue([build_auto_dehumidify(i, enable) for i in ids])
+
+    cmd_VDS_VERSION_help = "Query VDS firmware version"
+    def cmd_VDS_VERSION(self, gcmd):
+        self._enqueue(['M16'], self._on_version)
+
+    cmd_VDS_CONFIG_help = "Read VDS stored config (M22)"
+    def cmd_VDS_CONFIG(self, gcmd):
+        self._enqueue(['M22'], self._on_config)
+
+    cmd_VDS_SET_CONFIG_help = ("Change VDS stored config fields A..J, e.g. "
+                               "VDS_SET_CONFIG E=55 F=480 (read first with "
+                               "VDS_CONFIG)")
+    def cmd_VDS_SET_CONFIG(self, gcmd):
+        cfg = self.status.get('config')
+        if cfg is None:
+            raise gcmd.error("Run VDS_CONFIG first so unchanged fields "
+                             "are kept")
+        new = dict(cfg)
+        changed = False
+        for key in CONFIG_KEYS:
+            val = gcmd.get_int(key, None)
+            if val is None:
+                continue
+            new[key] = bool(val) if key in CONFIG_BOOL_KEYS else val
+            changed = True
+        if not changed:
+            raise gcmd.error("No fields given (A..J)")
+        for t, m in (('E', 'F'), ('G', 'H'), ('I', 'J')):
+            if not 20 <= new[t] <= self.max_temp:
+                raise gcmd.error("%s=%d out of range 20..%d"
+                                 % (t, new[t], self.max_temp))
+            if not 1 <= new[m] <= self.max_minutes:
+                raise gcmd.error("%s=%d out of range" % (m, new[m]))
+        self._enqueue([build_set_config(new), 'M22'], self._on_config)
+
+    cmd_VDS_FACTORY_RESET_help = "Factory reset the VDS (needs CONFIRM=1)"
+    def cmd_VDS_FACTORY_RESET(self, gcmd):
+        if gcmd.get_int('CONFIRM', 0) != 1:
+            raise gcmd.error("This resets all VDS settings. "
+                             "Run VDS_FACTORY_RESET CONFIRM=1")
+        self._enqueue(['M20'])
+
+    cmd_VDS_SEND_help = ("EXPERIMENTAL: send a raw VDS command, "
+                         "e.g. VDS_SEND CMD=\"M15\"")
+    def cmd_VDS_SEND(self, gcmd):
+        cmd = gcmd.get('CMD').strip()
+        word = cmd.split()[0].upper() if cmd else ''
+        if word in BLOCKED_RAW:
+            raise gcmd.error("%s is blocked (enters VDS bootloader)" % word)
+        if word in CONFIRM_RAW and gcmd.get_int('CONFIRM', 0) != 1:
+            raise gcmd.error("%s needs CONFIRM=1" % word)
+        self._enqueue([cmd])
+
+    cmd_VDS_REPORT_help = ("Print everything ff-vds knows, for pasting into "
+                           "a test report")
+    def cmd_VDS_REPORT(self, gcmd):
+        st = self.status
+        lines = ["ff-vds report",
+                 "model: %s  port: %s" % (st['model'], st['port']),
+                 "connected: %s  bootloader: %s  comm_fault: %s" % (
+                     st['connected'], st['bootloader'], st['comm_fault']),
+                 "error: %s" % (st['error'],),
+                 "version: %s" % (st['version'],),
+                 "raw M14: %s" % (st['raw_status'],),
+                 "config: %s" % (st['config'],)]
+        for name in ('a', 'b'):
+            ch = st['chamber_' + name]
+            if ch is not None:
+                lines.append("chamber %s: %s raw=%s" % (
+                    name.upper(), ch['state'], ch['raw']))
+        gcmd.respond_info("\n".join(lines))
+
+    cmd_VDS_PORTS_help = "List serial ports a VDS adapter could be on"
+    def cmd_VDS_PORTS(self, gcmd):
+        ports = list_ports()
+        lines = ["VDS_PORTS (current: %s)" % (self.port,)]
+        lines += ["%s  %s" % p for p in ports] or ["no USB serial ports found"]
+        if self.platform == 'kiln':
+            lines.append("Kiln OS: use the usb:... name, or usb:<vid>:<pid>")
+        gcmd.respond_info("\n".join(lines))
+
+    def get_status(self, eventtime):
+        return dict(self.status)
+
+
+def load_config(config, platform='klipper'):
+    return VDS(config, platform)

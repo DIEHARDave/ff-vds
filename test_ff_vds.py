@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""Offline tests for ff_vds.py: protocol helpers plus an end-to-end run of the
+worker thread against a fake VDS on a pseudo-terminal. Linux/WSL only
+(needs pty + pyserial). Run: python3 test_ff_vds.py
+"""
+import os
+import pty
+import sys
+import threading
+import time
+import tty
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "python"))
+from ffvds import vds  # noqa: E402
+
+STATUS_IDLE = "M14 ok. 0 A:0 0 41 24 0 0 0 0 0 0 0 B:0 0 38 25 0 0 0 0 0 0 0"
+
+
+def test_helpers():
+    assert vds.build_dry(2, 55, 480) == "M10 C2 L55 S480"
+    assert vds.build_stop(1) == "M11 C1"
+    assert vds.build_auto_dehumidify(0, True) == "M13 C0 L1"
+    cfg = dict(A=40, B=20, C=True, D=False, E=55, F=480, G=65, H=480,
+               I=80, J=480)
+    assert vds.build_set_config(cfg) == \
+        "M21 A40 B20 C1 D0 E55 F480 G65 H480 I80 J480"
+
+    st = vds.parse_status(
+        "M14 ok. 0 A:7 2 15 55 125 1 60 0 0 0 1 B:0 1 30 26 0 0 0 1 0 0 0")
+    a = vds.chamber_from_values('A', st['chambers']['A'])
+    b = vds.chamber_from_values('B', st['chambers']['B'])
+    assert a['state'] == 'drying' and a['temperature'] == 55
+    assert a['humidity'] == 15 and a['remaining_minutes'] == 125
+    assert a['faults'] == ['fan'] and a['fault_codes'] == ['E005']
+    assert a['unknown_v0'] == 7 and a['unknown_v6'] == 60
+    assert b['state'] == 'dehumidifying' and b['fault_codes'] == ['E006']
+    assert st['comm_fault'] is False
+    assert vds.parse_status("M14 ok. 1 " + STATUS_IDLE[9:])['comm_fault']
+    assert vds.parse_status("M14 ok.Boot") == {'bootloader': True}
+    # incomplete chamber B -> dropped like the stock firmware does
+    assert vds.parse_status("M14 ok. 0 A:0 0 41 24 0 0 0 0 0 0 0 B:0 1") \
+        is None
+    assert vds.parse_status("garbage") is None
+    assert vds.parse_status(None) is None
+
+    c = vds.parse_config("M22 ok. 40 20 1 0 55 480 65 480 80 480")
+    assert c == cfg
+    assert vds.parse_config("M22 err") is None
+    assert vds.parse_version("M16 ok. V1.0.3_20261020") == "V1.0.3"
+    assert vds.parse_version("M16 ok. V2.1") == "V2.1"
+    assert vds.reply_ok("M10 ok.") and not vds.reply_ok("M10 error")
+    print("helpers OK")
+
+
+class FakeVDS(threading.Thread):
+    """Answers like a VDS would (per PROTOCOL.md)."""
+
+    def __init__(self, fd):
+        threading.Thread.__init__(self, daemon=True)
+        self.fd = fd
+        self.log = []
+        self.cfg = [40, 20, 1, 0, 55, 480, 65, 480, 80, 480]
+        self.state = {0: [0, 0, 41, 24, 0], 1: [0, 0, 38, 25, 0]}
+
+    def status(self):
+        def blk(n, s):
+            return "%s:%d %s 0 0 0 0 0 0" % (n, s[0], " ".join(map(str, s[1:])))
+        return "M14 ok. 0 %s %s" % (blk('A', self.state[0]),
+                                    blk('B', self.state[1]))
+
+    def run(self):
+        buf = b''
+        while True:
+            try:
+                data = os.read(self.fd, 256)
+            except OSError:
+                return
+            buf += data
+            while b'\n' in buf:
+                line, buf = buf.split(b'\n', 1)
+                cmd = line.decode().strip()
+                self.log.append(cmd)
+                w = cmd.split()
+                if w[0] == 'M14':
+                    rep = self.status()
+                elif w[0] == 'M10':
+                    ch, temp, mins = int(w[1][1:]), int(w[2][1:]), int(w[3][1:])
+                    for c in ([0, 1] if ch == 2 else [ch]):
+                        self.state[c] = [0, 2, 30, temp, mins]
+                    rep = "M10 ok."
+                elif w[0] == 'M11':
+                    self.state[int(w[1][1:])][1] = 0
+                    rep = "M11 ok."
+                elif w[0] == 'M16':
+                    rep = "M16 ok. V1.0.3_20261020"
+                elif w[0] == 'M22':
+                    rep = "M22 ok. " + " ".join(map(str, self.cfg))
+                elif w[0] == 'M21':
+                    self.cfg = [int(t[1:]) for t in w[1:]]
+                    rep = "M21 ok."
+                else:
+                    rep = "%s ok." % w[0]
+                os.write(self.fd, (rep + "\n").encode())
+
+
+class Stub:
+    """Minimal stand-ins for the Klipper objects vds.VDS touches."""
+
+    class Error(Exception):
+        pass
+
+    class Reactor:
+        def __init__(self):
+            self.lock = threading.Lock()
+
+        def register_async_callback(self, cb):
+            with self.lock:
+                cb(time.time())
+
+    class GCode:
+        error = Exception
+
+        def __init__(self):
+            self.cmds = {}
+            self.out = []
+
+        def register_command(self, name, fn, desc=None):
+            self.cmds[name] = fn
+
+        def respond_info(self, msg):
+            self.out.append(msg)
+
+    class GCmd:
+        error = Exception
+
+        def __init__(self, gcode, params):
+            self.gcode = gcode
+            self.p = params
+
+        def get(self, k, default=None):
+            return self.p.get(k, default)
+
+        def get_int(self, k, default=None, minval=None, maxval=None):
+            v = self.p.get(k, default)
+            return None if v is None else int(v)
+
+        def respond_info(self, msg):
+            self.gcode.out.append(msg)
+
+    class Heaters:
+        def add_sensor_factory(self, name, fn):
+            self.factory = fn
+
+    class Printer:
+        def __init__(self):
+            self.reactor = Stub.Reactor()
+            self.gcode = Stub.GCode()
+            self.heaters = Stub.Heaters()
+            self.handlers = {}
+
+        def get_reactor(self):
+            return self.reactor
+
+        def lookup_object(self, name):
+            return self.gcode
+
+        def load_object(self, config, name):
+            return self.heaters
+
+        def register_event_handler(self, ev, fn):
+            self.handlers[ev] = fn
+
+    class Config:
+        error = Exception
+
+        def __init__(self, printer, opts):
+            self.printer = printer
+            self.opts = opts
+
+        def get_printer(self):
+            return self.printer
+
+        def get(self, k, default=None):
+            return self.opts.get(k, default)
+
+        def getint(self, k, default=None, **kw):
+            return int(self.opts.get(k, default))
+
+        def getfloat(self, k, default=None, **kw):
+            return float(self.opts.get(k, default))
+
+        def getboolean(self, k, default=None):
+            return bool(self.opts.get(k, default))
+
+        def getchoice(self, k, choices, default=None):
+            return choices[self.opts.get(k, default)]
+
+
+def wait_for(pred, timeout=5.):
+    end = time.time() + timeout
+    while time.time() < end:
+        if pred():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_end_to_end():
+    master, slave = pty.openpty()
+    tty.setraw(master)
+    tty.setraw(slave)
+    fake = FakeVDS(master)
+    fake.start()
+    printer = Stub.Printer()
+    cfg = Stub.Config(printer, {'serial': os.ttyname(slave),
+                                'poll_interval': 0.2})
+    obj = vds.VDS(cfg)
+    temps = []
+    sensor = printer.heaters.factory(Stub.Config(printer, {'vds_chamber': 'B'}))
+    sensor.setup_callback(lambda t, v: temps.append(v))
+    printer.handlers['klippy:ready']()
+    g = printer.gcode
+
+    assert wait_for(lambda: obj.status['chamber_a'] is not None), obj.status
+    assert wait_for(lambda: obj.status['version'] == 'V1.0.3'), obj.status
+    assert obj.status['chamber_a']['humidity'] == 41
+    assert temps and temps[-1] == 25.0
+
+    g.cmds['VDS_DRY'](Stub.GCmd(g, {'CHAMBER': 'BOTH', 'TEMP': '55',
+                                    'MINUTES': '240'}))
+    assert wait_for(lambda: obj.status['chamber_b'] and
+                    obj.status['chamber_b']['drying'])
+    assert 'M10 C2 L55 S240' in fake.log
+    assert obj.status['chamber_a']['remaining_minutes'] == 240
+
+    g.cmds['VDS_STOP'](Stub.GCmd(g, {'CHAMBER': 'A'}))
+    assert wait_for(lambda: not obj.status['chamber_a']['drying'])
+    assert obj.status['chamber_b']['drying']
+
+    g.cmds['VDS_CONFIG'](Stub.GCmd(g, {}))
+    assert wait_for(lambda: obj.status['config'] is not None)
+    g.cmds['VDS_SET_CONFIG'](Stub.GCmd(g, {'E': '50', 'F': '360'}))
+    assert wait_for(lambda: obj.status['config']['E'] == 50)
+    assert 'M21 A40 B20 C1 D0 E50 F360 G65 H480 I80 J480' in fake.log
+
+    try:
+        g.cmds['VDS_SEND'](Stub.GCmd(g, {'CMD': 'M17'}))
+        raise AssertionError("M17 not blocked")
+    except Exception as e:
+        assert 'blocked' in str(e)
+
+    g.cmds['VDS_STATUS'](Stub.GCmd(g, {}))
+    print(g.out[-1])
+    printer.handlers['klippy:disconnect']()
+    print("end-to-end OK")
+
+
+def test_detection():
+    import tempfile
+    d = tempfile.mkdtemp()
+    git = os.path.join(d, 'config')
+    with open(git, 'w') as f:
+        f.write('url = https://github.com/ghzserg/z_c5pro.git\n')
+    assert vds.detect_model(git, (), ()) == 'c5'
+    with open(git, 'w') as f:
+        f.write('url = https://github.com/ghzserg/z_ad5x.git\n')
+    assert vds.detect_model(git, (), ()) == 'ad5x'
+    assert vds.detect_model(os.path.join(d, 'none'), (), ()) is None
+    assert vds.detect_model(os.path.join(d, 'none'), (git,), ()) == 'c5'
+    # Kiln OS (AD5X) wins over everything else
+    assert vds.detect_model(git, (git,), (git,)) == 'ad5x'
+
+    proc = os.path.join(d, 'proc')
+    os.makedirs(os.path.join(proc, '12'))
+    with open(os.path.join(proc, '12', 'cmdline'), 'wb') as f:
+        f.write(b'/bin/sh\0-c\0sleep\0')
+    assert not vds.stock_screen_running(proc)
+    os.makedirs(os.path.join(proc, '13'))
+    with open(os.path.join(proc, '13', 'cmdline'), 'wb') as f:
+        f.write(b'gdb\0/usr/prog/PROGRAM/software/firmwareExe\0')
+    assert vds.stock_screen_running(proc)
+
+    # auto port off the C5: Klipper still starts, ff-vds stays idle
+    printer = Stub.Printer()
+    orig = vds.detect_model
+    vds.detect_model = lambda: 'ad5x'
+    try:
+        obj = vds.VDS(Stub.Config(printer, {'poll_interval': 1}), 'kiln')
+    finally:
+        vds.detect_model = orig
+    assert obj.port is None and 'serial' in obj.status['error']
+    printer.handlers['klippy:ready']()
+    assert obj.thread is None
+    g = printer.gcode
+    try:
+        g.cmds['VDS_DRY'](Stub.GCmd(g, {'CHAMBER': 'A', 'TEMP': '50',
+                                        'MINUTES': '10'}))
+        raise AssertionError("command accepted without a port")
+    except Exception as e:
+        assert 'serial' in str(e)
+    g.cmds['VDS_PORTS'](Stub.GCmd(g, {}))
+    assert g.out[-1].startswith('VDS_PORTS') and 'Kiln' in g.out[-1]
+    print("detection OK")
+
+
+if __name__ == '__main__':
+    test_helpers()
+    test_detection()
+    test_end_to_end()

@@ -1,0 +1,68 @@
+name: Test report
+description: You ran ff-vds with a real VDS. Thank you! Tell us what happened.
+title: "Test report: <printer> / <firmware>"
+labels: ["test-report"]
+body:
+  - type: dropdown
+    id: printer
+    attributes:
+      label: Printer
+      options:
+        - Creator 5
+        - Creator 5 Pro
+        - AD5X
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: firmware
+    attributes:
+      label: Firmware
+      options:
+        - Zmod + HelixScreen
+        - Zmod headless
+        - Kiln OS
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: connection
+    attributes:
+      label: Connection
+      description: The printer's VDS socket, or which USB-serial adapter (chip) and how it is wired.
+    validations:
+      required: true
+  - type: input
+    id: vds_version
+    attributes:
+      label: VDS firmware version
+      description: From the VDS screen, or VDS_VERSION.
+  - type: checkboxes
+    id: results
+    attributes:
+      label: What worked
+      options:
+        - label: VDS_STATUS shows "connected"
+        - label: Temperature and humidity match the VDS screen
+        - label: VDS_DRY starts drying and remaining_minutes counts down
+        - label: VDS_STOP stops drying
+        - label: VDS_CONFIG matches the presets in the VDS menu
+  - type: textarea
+    id: reports
+    attributes:
+      label: VDS_REPORT output
+      description: Run VDS_REPORT once while idle and once while drying, and note what the VDS screen showed at the same time.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: klippy.log lines
+      description: "`grep ff_vds <klippy.log> | tail -50` (Zmod: /usr/data/logs/printer.log; Kiln OS: /home/klipper/printer_data/logs/klippy.log)"
+      render: text
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: Unknown commands you tried (VDS_SEND) and what the VDS did, what raw values v0/v5/v6 might be, problems.
