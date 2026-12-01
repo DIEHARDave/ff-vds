@@ -1,5 +1,17 @@
 # ff-vds
 
+> [!CAUTION]
+> ## ⚠️ EXPERIMENTAL: not yet tested with a real VDS
+>
+> - The protocol was **reverse engineered** from the Creator 5 stock
+>   firmware. No one has controlled a VDS with ff-vds yet.
+> - Commands could do the wrong thing, or nothing. **Stay with the dryer**
+>   while testing, and stop it from its own screen if anything looks wrong.
+> - **Wiring is unconfirmed.** Measure before connecting a VDS to anything
+>   other than a Creator 5's VDS socket. A wrong pin can destroy the dryer's
+>   controller.
+> - Not affiliated with or supported by Flashforge. Use at your own risk.
+
 > **Parts:** the printers, boards, readers and other gear that go with this project are listed at [projects.die-hard.net/gear](https://projects.die-hard.net/gear) (Amazon affiliate links).
 
 Klipper support for the **Flashforge VDS** filament dryer, as a plugin for
@@ -12,8 +24,8 @@ HelixScreen and macros. It can also start and stop drying from G-code.
 > **Testers wanted.** The protocol was worked out from the Creator 5 stock
 > firmware. Nobody has run this on a real VDS yet. If you have a Creator 5
 > (Pro) with a VDS, please try it and send a report (see
-> [Testing](#testing)). Once the Creator 5 works, the next step is the AD5X
-> through a USB-serial adapter.
+> [Testing](#testing)). On the AD5X, a VDS in the IFS socket is the next
+> test ([details](#vds-in-the-ad5x-ifs-socket)).
 
 ## Supported setups
 
