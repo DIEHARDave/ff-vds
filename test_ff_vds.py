@@ -354,8 +354,32 @@ def test_ifs_port():
     print("IFS port guard OK")
 
 
+def test_entry_points():
+    """Each platform's entry file loads the package with its platform."""
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    for rel, platform in (('ff_vds.py', 'zmod'),
+                          (os.path.join('extras', 'ff_vds.py'), 'kiln'),
+                          (os.path.join('klipper', 'ff_vds.py'), 'klipper')):
+        spec = importlib.util.spec_from_file_location(
+            'entry_' + platform, os.path.join(here, rel))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        printer = Stub.Printer()
+        obj = mod.load_config(Stub.Config(printer, {'serial': '/dev/null',
+                                                    'poll_interval': 1}))
+        assert obj.platform == platform, (rel, obj.platform)
+        assert 'VDS_STATUS' in printer.gcode.cmds
+    # the entry points reload the package; use the fresh one from here on
+    global vds
+    from ffvds import vds as fresh
+    vds = fresh
+    print("entry points OK")
+
+
 if __name__ == '__main__':
     test_helpers()
     test_detection()
     test_ifs_port()
+    test_entry_points()
     test_end_to_end()

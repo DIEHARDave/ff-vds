@@ -4,7 +4,8 @@
 
 Klipper support for the **Flashforge VDS** filament dryer, as a plugin for
 [Zmod](https://github.com/ghzserg/zmod) and
-[Kiln OS](https://github.com/djvalic/kiln-os). It shows both chambers
+[Kiln OS](https://github.com/djvalic/kiln-os), and for any other Klipper
+printer with Moonraker. It shows both chambers
 (temperature, humidity, remaining time, state and faults) in Mainsail, Fluidd,
 HelixScreen and macros. It can also start and stop drying from G-code.
 
@@ -23,6 +24,8 @@ HelixScreen and macros. It can also start and stop drying from G-code.
 | AD5X with Zmod | USB-serial adapter, kernel driver (`/dev/ttyUSB0`) | Needs the VDS socket pinout and signal level first. Do not wire it yet |
 | AD5X with Kiln OS | USB-serial adapter driven over usbfs (`usb:1a86:7523`) | Same: wait for the pinout |
 | AD5X, VDS in the **IFS socket** | IFS unplugged, VDS cable in its socket (`/dev/ttyS4`) | Plugged in by a tester with no damage. ff-vds talking to it is the next test, see [below](#vds-in-the-ad5x-ifs-socket) |
+
+| Any Klipper printer (Voron, Sovol, Pi, ...) | USB adapter (`/dev/ttyUSB*`) | Installer ready ([below](#install-on-other-klipper-printers)); wiring not confirmed |
 
 Kiln OS on the AD5X has no USB serial drivers, so ff-vds talks to CH340/CH341,
 CP210x and CDC-ACM adapters itself. PL2303 and FTDI adapters only work where
@@ -70,6 +73,42 @@ serial: usb:1a86:7523     # or the usb:1-1.2 name VDS_PORTS lists
 
 Updates come through Software Updates in Mainsail/Fluidd (`ff-vds`).
 To remove it: `DISABLE_PLUGIN NAME=ff-vds`.
+
+## Install on other Klipper printers
+
+For any printer running mainline Klipper (Python 3) and Moonraker: a Voron,
+a Sovol, a Pi next to a Flashforge, ... (KIAUH-style install: `~/klipper`,
+`~/printer_data`). The VDS connects through a USB adapter. As the user
+Klipper runs as, over SSH:
+
+```sh
+cd ~
+git clone https://github.com/DIEHARDave/ff-vds.git
+~/ff-vds/klipper/install.sh
+```
+
+The installer links the Klipper module, adds `[include ff-vds.cfg]` to
+`printer.cfg` (above the `SAVE_CONFIG` block; a backup is kept as
+`printer.cfg.ff-vds.bak`), adds Klipper's user to the `dialout` group if
+needed, adds the update entry to Software Updates, and restarts Moonraker
+and Klipper. Other paths: `PRINTER_DATA=...` and `KLIPPER_DIR=...` before the
+command.
+
+Then plug in the adapter, run `VDS_PORTS`, and add the port to
+`printer.cfg` below the include:
+
+```ini
+[ff_vds]
+serial: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
+```
+
+To remove it: `~/ff-vds/klipper/uninstall.sh`, then delete your `[ff_vds]`
+section.
+
+> **Adapter type:** the VDS link is reported to be RS-485 (the tester's
+> description of the AD5X IFS port it works on). If so, use a **USB-RS485**
+> adapter (A, B, GND) rather than a TTL one. This is not confirmed yet; see
+> [PROTOCOL.md](PROTOCOL.md), open question 4, and measure before wiring.
 
 ## Commands
 
@@ -197,7 +236,9 @@ No dependencies beyond the Python standard library (Zmod: 3.8, Kiln OS:
 [lanetag-nfc](https://github.com/DIEHARDave/lanetag-nfc); keep the two in
 sync. Kiln OS layout: `plugin.json`, `plugin.cfg`, `moonraker.conf`,
 `extras/ff_vds.py`, `root/`. Zmod layout: `ff-vds.cfg`, `ff_vds.py`,
-`install.sh`, `uninstall.sh`. Both load the same `python/ffvds` package.
+`install.sh`, `uninstall.sh`. Other Klipper printers: `klipper/` (entry
+point, installer, Moonraker entry). All three load the same `python/ffvds`
+package.
 
 ## License
 
