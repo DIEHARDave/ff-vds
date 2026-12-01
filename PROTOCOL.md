@@ -135,7 +135,17 @@ Then +0x30 = comm fault (status token 2 != 0), +0x31 = bootloader mode.
 2. What status v0, v5 and v6 are. Likely candidates: target temperature, heater or fan state, door or lid sensor.
 3. Which of M21 A/B is the threshold and which is the target.
 4. The VDS socket pinout and logic level. This must be known before anyone wires a USB-serial
-   adapter to a VDS on an AD5X. What is known or likely so far:
+   adapter to a VDS on an AD5X.
+
+   **Field report (December 2026):** a VDS plugged into an AD5X's IFS socket (`/dev/ttyS4`, IFS
+   unplugged, Zmod) was not damaged. The tester describes the port as RS-485. The VDS did not
+   answer Zmod's IFS polls (`F13\r\n`) and sent nothing on its own. So the IFS socket appears
+   physically compatible with the VDS cable, and the VDS ignores IFS commands. Zmod's IFS driver
+   uses that port with plain serial calls (no RS-485 ioctl), so any direction switching is
+   handled below user space and ff-vds can use the port the same way. Not yet confirmed: ff-vds
+   actually exchanging `M14` with a VDS on that port.
+
+   What is known or likely so far:
    - The VDS has its own mains power supply, so it does not need power from the printer. The
      printer side of the socket may still carry a supply pin (24 V or 5 V), for example if the
      C5 reuses the IFS socket wiring.

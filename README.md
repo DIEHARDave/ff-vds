@@ -22,7 +22,7 @@ HelixScreen and macros. It can also start and stop drying from G-code.
 | Creator 5 / 5 Pro with Zmod and the **stock screen** | same | Not supported: the stock screen opens the VDS port itself. ff-vds will not open the port while it runs |
 | AD5X with Zmod | USB-serial adapter, kernel driver (`/dev/ttyUSB0`) | Needs the VDS socket pinout and signal level first. Do not wire it yet |
 | AD5X with Kiln OS | USB-serial adapter driven over usbfs (`usb:1a86:7523`) | Same: wait for the pinout |
-| AD5X, VDS in the **IFS socket** | IFS unplugged, VDS cable in its socket (`/dev/ttyS4`) | Possible if the socket wiring matches the C5's VDS socket. Measure first, see [below](#vds-in-the-ad5x-ifs-socket) |
+| AD5X, VDS in the **IFS socket** | IFS unplugged, VDS cable in its socket (`/dev/ttyS4`) | Plugged in by a tester with no damage. ff-vds talking to it is the next test, see [below](#vds-in-the-ad5x-ifs-socket) |
 
 Kiln OS on the AD5X has no USB serial drivers, so ff-vds talks to CH340/CH341,
 CP210x and CDC-ACM adapters itself. PL2303 and FTDI adapters only work where
@@ -143,16 +143,17 @@ dryer in view).
 ### VDS in the AD5X IFS socket
 
 The AD5X's IFS socket is a serial port (`/dev/ttyS4`) at the same 115200 baud
-as the Creator 5's VDS socket. If the two sockets are wired the same, a VDS
-plugged into the IFS socket (IFS unplugged) may work without any adapter.
+as the Creator 5's VDS socket, so a VDS plugged into it (IFS unplugged) needs
+no adapter.
 
-> **Do not try this until the sockets are measured.** The IFS socket probably
-> carries motor power (24 V) for the IFS. If that pin lands on a VDS data pin,
-> it can destroy the dryer's controller. Post readings of the Creator 5 VDS
-> socket and the AD5X IFS socket with the "Socket measurements" issue form.
-> Only if every pin matches is this as safe as a Creator 5.
+**Field report (December 2026):** a tester plugged a VDS into an AD5X's IFS
+socket on Zmod. The VDS was not damaged. It stayed silent while Zmod's IFS
+driver polled it with IFS commands (`F13`), and that driver then kept
+retrying the port. ff-vds was not installed in that run, so whether it can
+talk to the VDS there is the next test. One report so far; socket
+measurements are still welcome (the "Socket measurements" issue form).
 
-When the readings match:
+To try it:
 
 1. Turn the printer off, unplug the IFS cable, plug in the VDS cable.
 2. Free `/dev/ttyS4` for ff-vds:
