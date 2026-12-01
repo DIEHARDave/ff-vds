@@ -25,6 +25,9 @@ LOG = logging.getLogger('ff_vds')
 
 # The Creator 5 has a VDS socket wired to this UART.
 C5_PORT = '/dev/ttyS3'
+# The AD5X's IFS socket. A VDS may use it if the socket wiring matches the
+# C5's VDS socket (unconfirmed, see PROTOCOL.md).
+IFS_PORT = '/dev/ttyS4'
 C5_MARKERS = ('/usr/data/config/rw/general.json',)
 ZMOD_GIT_CONFIG = '/usr/data/zmod/zmod/.git/config'
 KILN_VERSION_FILES = ('/etc/kiln-version', '/etc/ad5x-version')
@@ -261,6 +264,11 @@ class VDS:
         self.allow_stock_screen = config.getboolean('allow_stock_screen',
                                                     False)
         self.log_traffic = config.getboolean('log_traffic', True)
+        # VDS in the AD5X's IFS socket (/dev/ttyS4): stop Zmod's zmod_ifs
+        # thread, which keeps polling that port even with no IFS attached
+        self.take_over_ifs_port = config.getboolean('take_over_ifs_port',
+                                                    False)
+        self.start_delay = 0.
         self.last_status_line = None
         self.baud = config.getint('baud', 115200)
         self.poll_interval = config.getfloat('poll_interval', 2., minval=0.1)
@@ -320,11 +328,51 @@ class VDS:
         if self.port is None:
             LOG.warning("ff_vds: %s", self.status['error'])
             return
+        owner_error = self._check_ifs_port()
+        if owner_error is not None:
+            self.status['error'] = owner_error
+            LOG.warning("ff_vds: %s", owner_error)
+            return
         self.running = True
         self.thread = threading.Thread(target=self._worker, name='vds')
         self.thread.daemon = True
         self.thread.start()
         self._enqueue(['M16'], self._on_version, quiet=True)
+
+    def _check_ifs_port(self):
+        """Error text when an IFS driver owns our port, else None. Stops
+        Zmod's zmod_ifs thread when take_over_ifs_port is set."""
+        port = os.path.realpath(self.port)
+        lookup = self.printer.lookup_object
+        mcu = lookup('mcu ifs', None)
+        if mcu is not None and port == os.path.realpath(IFS_PORT):
+            return ("%s is the IFS's Klipper MCU port ([mcu ifs]). A VDS "
+                    "in the IFS socket needs the IFS on Flashforge "
+                    "firmware" % (self.port,))
+        kiln_ifs = lookup('ifs', None)
+        if kiln_ifs is not None and port == os.path.realpath(
+                getattr(kiln_ifs, 'serial_port', IFS_PORT)):
+            return ("Kiln's [ifs] module uses %s. For a VDS in the IFS "
+                    "socket, add '[ifs]' 'enable: False' to local.cfg and "
+                    "RESTART" % (self.port,))
+        zmod_ifs = lookup('zmod_ifs', None)
+        if zmod_ifs is not None and port == os.path.realpath(IFS_PORT):
+            if not self.take_over_ifs_port:
+                return ("Zmod's zmod_ifs keeps polling %s even with the IFS "
+                        "unplugged. For a VDS in the IFS socket, set "
+                        "'take_over_ifs_port: True' in [ff_vds]"
+                        % (self.port,))
+            # Its reader loop checks stop_thread each round and closes the
+            # port; one round is at most ~1.5 s (read timeouts + sleep 1)
+            zmod_ifs.stop_thread = True
+            zmod_ifs.ifs = False
+            self.start_delay = 3.
+            self.gcode.respond_info(
+                "ff_vds: stopped Zmod's IFS polling on %s (VDS in the IFS "
+                "socket). IFS functions are off until "
+                "take_over_ifs_port is removed and the printer rebooted."
+                % (self.port,))
+        return None
 
     def _stop(self):
         self.running = False
@@ -398,6 +446,9 @@ class VDS:
         return None
 
     def _worker(self):
+        if self.start_delay:
+            # Let a stopped IFS driver close the port first
+            time.sleep(self.start_delay)
         next_poll = 0.
         while self.running:
             wait = max(0., next_poll - time.time())
@@ -422,7 +473,8 @@ class VDS:
         if self.port is None:
             raise self.gcode.error("ff_vds: " + self.status['error'])
         if self.thread is None:
-            raise self.gcode.error("VDS not started (Klipper not ready)")
+            raise self.gcode.error("ff_vds: not running: %s" % (
+                self.status['error'] or "Klipper not ready",))
         self.queue.put((list(cmds), callback or self._on_generic, quiet))
 
     # ------------------------------------------------------------------

@@ -22,6 +22,7 @@ HelixScreen and macros. It can also start and stop drying from G-code.
 | Creator 5 / 5 Pro with Zmod and the **stock screen** | same | Not supported: the stock screen opens the VDS port itself. ff-vds will not open the port while it runs |
 | AD5X with Zmod | USB-serial adapter, kernel driver (`/dev/ttyUSB0`) | Needs the VDS socket pinout and signal level first. Do not wire it yet |
 | AD5X with Kiln OS | USB-serial adapter driven over usbfs (`usb:1a86:7523`) | Same: wait for the pinout |
+| AD5X, VDS in the **IFS socket** | IFS unplugged, VDS cable in its socket (`/dev/ttyS4`) | Possible if the socket wiring matches the C5's VDS socket. Measure first, see [below](#vds-in-the-ad5x-ifs-socket) |
 
 Kiln OS on the AD5X has no USB serial drivers, so ff-vds talks to CH340/CH341,
 CP210x and CDC-ACM adapters itself. PL2303 and FTDI adapters only work where
@@ -101,6 +102,7 @@ serial: auto              # auto = Creator 5 VDS socket; else /dev/ttyUSB0,
 #max_minutes: 2880
 #log_traffic: True        # log commands and status changes to klippy.log
 #allow_stock_screen: False
+#take_over_ifs_port: False # Zmod: stop zmod_ifs so a VDS can use /dev/ttyS4
 ```
 
 ## Status
@@ -137,6 +139,44 @@ Still unknown, and worth a note if you spot it: what status values v0, v5 and
 v6 mean (compare `raw` with the VDS screen), and what `M12`, `M15` and
 `M18 C1` do (`VDS_SEND CMD="M12 C0"` and so on, one at a time, with the
 dryer in view).
+
+### VDS in the AD5X IFS socket
+
+The AD5X's IFS socket is a serial port (`/dev/ttyS4`) at the same 115200 baud
+as the Creator 5's VDS socket. If the two sockets are wired the same, a VDS
+plugged into the IFS socket (IFS unplugged) may work without any adapter.
+
+> **Do not try this until the sockets are measured.** The IFS socket probably
+> carries motor power (24 V) for the IFS. If that pin lands on a VDS data pin,
+> it can destroy the dryer's controller. Post readings of the Creator 5 VDS
+> socket and the AD5X IFS socket with the "Socket measurements" issue form.
+> Only if every pin matches is this as safe as a Creator 5.
+
+When the readings match:
+
+1. Turn the printer off, unplug the IFS cable, plug in the VDS cable.
+2. Free `/dev/ttyS4` for ff-vds:
+   - **Zmod with the stock screen:** not possible (the stock screen drives the
+     IFS port). Use HelixScreen or headless mode.
+   - **Zmod (HelixScreen / headless):** Zmod's `zmod_ifs` polls the port even
+     with no IFS. `take_over_ifs_port: True` stops it at startup (IFS
+     functions stay off until you remove the option and reboot).
+   - **Kiln OS:** add `[ifs]` with `enable: False` to `local.cfg`. An IFS
+     running Klipper firmware (`[mcu ifs]`) can't be used this way; switch it
+     back to Flashforge firmware first.
+3. Configure and reboot (Zmod) or RESTART (Kiln OS):
+
+```ini
+[ff_vds]
+serial: /dev/ttyS4
+take_over_ifs_port: True    # Zmod only
+```
+
+ff-vds refuses `/dev/ttyS4` while an IFS driver still uses it, and
+`VDS_STATUS` says what to change.
+
+To go back: remove these lines (and `enable: False` on Kiln OS), turn the
+printer off, plug the IFS back in.
 
 ## How it works
 

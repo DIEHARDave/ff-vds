@@ -157,12 +157,13 @@ class Stub:
             self.gcode = Stub.GCode()
             self.heaters = Stub.Heaters()
             self.handlers = {}
+            self.objects = {'gcode': self.gcode}
 
         def get_reactor(self):
             return self.reactor
 
-        def lookup_object(self, name):
-            return self.gcode
+        def lookup_object(self, name, default=None):
+            return self.objects.get(name, default)
 
         def load_object(self, config, name):
             return self.heaters
@@ -303,7 +304,58 @@ def test_detection():
     print("detection OK")
 
 
+def test_ifs_port():
+    class Obj:
+        pass
+
+    def make(extra_objects, opts):
+        printer = Stub.Printer()
+        printer.objects.update(extra_objects)
+        o = {'serial': '/dev/ttyS4', 'poll_interval': 1}
+        o.update(opts)
+        obj = vds.VDS(Stub.Config(printer, o), 'zmod')
+        printer.handlers['klippy:ready']()
+        return obj, printer
+
+    # Zmod zmod_ifs without the opt-in: refused, zmod_ifs untouched
+    zi = Obj()
+    zi.stop_thread = False
+    zi.ifs = True
+    obj, _ = make({'zmod_ifs': zi}, {})
+    assert obj.thread is None and 'take_over_ifs_port' in obj.status['error']
+    assert zi.stop_thread is False
+
+    # with the opt-in: zmod_ifs stopped, ff-vds starts after a delay
+    zi = Obj()
+    zi.stop_thread = False
+    zi.ifs = True
+    obj, printer = make({'zmod_ifs': zi}, {'take_over_ifs_port': True})
+    assert zi.stop_thread is True and zi.ifs is False
+    assert obj.thread is not None and obj.start_delay == 3.
+    assert 'stopped Zmod' in printer.gcode.out[-1]
+    printer.handlers['klippy:disconnect']()
+
+    # Kiln [ifs] on the same port: refused, with the fix in the message
+    ki = Obj()
+    ki.serial_port = '/dev/ttyS4'
+    obj, _ = make({'ifs': ki}, {})
+    assert obj.thread is None and 'enable: False' in obj.status['error']
+
+    # IFS on Klipper firmware: its MCU owns the port
+    obj, _ = make({'mcu ifs': Obj()}, {})
+    assert obj.thread is None and 'mcu ifs' in obj.status['error']
+
+    # an IFS driver on another port does not matter
+    ki = Obj()
+    ki.serial_port = '/dev/ttyS4'
+    obj, printer = make({'ifs': ki}, {'serial': '/dev/ttyUSB9'})
+    assert obj.thread is not None
+    printer.handlers['klippy:disconnect']()
+    print("IFS port guard OK")
+
+
 if __name__ == '__main__':
     test_helpers()
     test_detection()
+    test_ifs_port()
     test_end_to_end()
