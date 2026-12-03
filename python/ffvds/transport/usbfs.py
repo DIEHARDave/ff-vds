@@ -1,4 +1,4 @@
-# Vendored from DIEHARDave/lanetag-nfc python/ffnfc/transport/usbfs.py (02b9257).
+# Vendored from DIEHARDave/lanetag-klipper python/ffnfc/transport/usbfs.py (02b9257).
 # Keep in sync there; same author, GPLv3.
 """Minimal user-space USB through Linux usbfs (/dev/bus/usb/BBB/DDD) ioctls,
 standing in for libusb/pyusb, which Zmod does not ship.

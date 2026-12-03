@@ -1,4 +1,4 @@
-# Vendored from DIEHARDave/lanetag-nfc python/ffnfc/transport/usb_serial.py (02b9257).
+# Vendored from DIEHARDave/lanetag-klipper python/ffnfc/transport/usb_serial.py (02b9257).
 # Keep in sync there; same author, GPLv3.
 """Serial ports in user space over usbfs, for kernels without USB serial
 drivers: Kiln OS on the AD5X's stock 5.10 kernel has no ch341, cp210x or

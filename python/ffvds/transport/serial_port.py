@@ -1,4 +1,4 @@
-# Vendored from DIEHARDave/lanetag-nfc python/ffnfc/transport/serial_port.py (02b9257).
+# Vendored from DIEHARDave/lanetag-klipper python/ffnfc/transport/serial_port.py (02b9257).
 # Keep in sync there; same author, GPLv3.
 """Raw serial port over termios, standing in for pyserial (which Zmod's and
 Kiln's Python do not ship). With kernel drivers, USB-serial bridges (CH340,

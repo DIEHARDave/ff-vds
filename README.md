@@ -245,7 +245,7 @@ python3 test_ff_vds.py    # Linux/WSL; runs against a fake VDS on a pty
 
 No dependencies beyond the Python standard library (Zmod: 3.8, Kiln OS:
 3.14). `python/ffvds/transport/` is vendored from
-[lanetag-nfc](https://github.com/DIEHARDave/lanetag-nfc); keep the two in
+[lanetag-nfc](https://github.com/DIEHARDave/lanetag-klipper); keep the two in
 sync. Kiln OS layout: `plugin.json`, `plugin.cfg`, `moonraker.conf`,
 `extras/ff_vds.py`, `root/`. Zmod layout: `ff-vds.cfg`, `ff_vds.py`,
 `install.sh`, `uninstall.sh`. Other Klipper printers: `klipper/` (entry
