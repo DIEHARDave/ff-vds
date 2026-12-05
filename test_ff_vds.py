@@ -20,6 +20,8 @@ def test_helpers():
     assert vds.build_dry(2, 55, 480) == "M10 C2 L55 S480"
     assert vds.build_stop(1) == "M11 C1"
     assert vds.build_auto_dehumidify(0, True) == "M13 C0 L1"
+    assert vds.build_pause(1) == "M12 C1"
+    assert vds.build_clear_counters() == "M15"
     cfg = dict(A=40, B=20, C=True, D=False, E=55, F=480, G=65, H=480,
                I=80, J=480)
     assert vds.build_set_config(cfg) == \
@@ -32,7 +34,9 @@ def test_helpers():
     assert a['state'] == 'drying' and a['temperature'] == 55
     assert a['humidity'] == 15 and a['remaining_minutes'] == 125
     assert a['faults'] == ['fan'] and a['fault_codes'] == ['E005']
-    assert a['unknown_v0'] == 7 and a['unknown_v6'] == 60
+    assert a['control_state'] == 7 and a['total_drying_minutes'] == 60
+    assert a['humidity_mode'] is True and b['humidity_mode'] is False
+    assert b['faults'] == ['humidity_sensor']
     assert b['state'] == 'dehumidifying' and b['fault_codes'] == ['E006']
     assert st['comm_fault'] is False
     assert vds.parse_status("M14 ok. 1 " + STATUS_IDLE[9:])['comm_fault']
@@ -48,6 +52,7 @@ def test_helpers():
     assert vds.parse_config("M22 err") is None
     assert vds.parse_version("M16 ok. V1.0.3_20261020") == "V1.0.3"
     assert vds.parse_version("M16 ok. V2.1") == "V2.1"
+    assert vds.parse_version("M16 ok. V1.0.1") == "V1.0.1"
     assert vds.reply_ok("M10 ok.") and not vds.reply_ok("M10 error")
     print("helpers OK")
 
@@ -100,7 +105,8 @@ class FakeVDS(threading.Thread):
                     rep = "M21 ok."
                 else:
                     rep = "%s ok." % w[0]
-                os.write(self.fd, (rep + "\n").encode())
+                # VDS firmware V1.0.1 ends replies with CR LF
+                os.write(self.fd, (rep + "\r\n").encode())
 
 
 class Stub:
@@ -142,7 +148,13 @@ class Stub:
 
         def get_int(self, k, default=None, minval=None, maxval=None):
             v = self.p.get(k, default)
-            return None if v is None else int(v)
+            if v is None:
+                return None
+            v = int(v)
+            if (minval is not None and v < minval) or \
+                    (maxval is not None and v > maxval):
+                raise Exception("%s=%d out of range" % (k, v))
+            return v
 
         def respond_info(self, msg):
             self.gcode.out.append(msg)
@@ -234,6 +246,23 @@ def test_end_to_end():
     assert 'M10 C2 L55 S240' in fake.log
     assert obj.status['chamber_a']['remaining_minutes'] == 240
 
+    for bad in ({'TEMP': '40', 'MINUTES': '240'},
+                {'TEMP': '90', 'MINUTES': '240'},
+                {'TEMP': '55', 'MINUTES': '30'},
+                {'TEMP': '55', 'MINUTES': '2881'}):
+        bad['CHAMBER'] = 'A'
+        try:
+            g.cmds['VDS_DRY'](Stub.GCmd(g, bad))
+            raise AssertionError("VDS_DRY accepted %s" % (bad,))
+        except Exception as e:
+            assert 'out of range' in str(e), e
+
+    g.cmds['VDS_PAUSE'](Stub.GCmd(g, {'CHAMBER': 'BOTH'}))
+    assert wait_for(lambda: 'M12 C1' in fake.log)
+    assert 'M12 C0' in fake.log
+    g.cmds['VDS_CLEAR_COUNTERS'](Stub.GCmd(g, {}))
+    assert wait_for(lambda: 'M15' in fake.log)
+
     g.cmds['VDS_STOP'](Stub.GCmd(g, {'CHAMBER': 'A'}))
     assert wait_for(lambda: not obj.status['chamber_a']['drying'])
     assert obj.status['chamber_b']['drying']
@@ -243,6 +272,12 @@ def test_end_to_end():
     g.cmds['VDS_SET_CONFIG'](Stub.GCmd(g, {'E': '50', 'F': '360'}))
     assert wait_for(lambda: obj.status['config']['E'] == 50)
     assert 'M21 A40 B20 C1 D0 E50 F360 G65 H480 I80 J480' in fake.log
+    for bad in ({'E': '40'}, {'F': '30'}, {'A': '101'}):
+        try:
+            g.cmds['VDS_SET_CONFIG'](Stub.GCmd(g, bad))
+            raise AssertionError("VDS_SET_CONFIG accepted %s" % (bad,))
+        except Exception as e:
+            assert 'out of range' in str(e), e
 
     try:
         g.cmds['VDS_SEND'](Stub.GCmd(g, {'CMD': 'M17'}))
@@ -295,7 +330,7 @@ def test_detection():
     g = printer.gcode
     try:
         g.cmds['VDS_DRY'](Stub.GCmd(g, {'CHAMBER': 'A', 'TEMP': '50',
-                                        'MINUTES': '10'}))
+                                        'MINUTES': '60'}))
         raise AssertionError("command accepted without a port")
     except Exception as e:
         assert 'serial' in str(e)

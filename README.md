@@ -129,15 +129,16 @@ section.
 | `VDS_STATUS` | Shows both chambers, faults and the firmware version |
 | `VDS_REPORT` | Prints everything ff-vds knows, including the raw status line. Paste it into a test report |
 | `VDS_PORTS` | Lists USB serial ports an adapter could be on |
-| `VDS_DRY CHAMBER=A\|B\|BOTH TEMP=55 MINUTES=480` | Starts drying |
+| `VDS_DRY CHAMBER=A\|B\|BOTH TEMP=55 MINUTES=480` | Starts drying. `TEMP` 45–85 °C, `MINUTES` 60–2880 |
 | `VDS_STOP CHAMBER=A\|B\|BOTH` | Stops drying |
-| `VDS_AUTO_DEHUMIDIFY CHAMBER=A\|B\|BOTH ENABLE=0\|1` | Turns auto-dehumidification on or off |
+| `VDS_PAUSE CHAMBER=A\|B\|BOTH` | Pauses drying. The VDS keeps the target and the remaining time until the next `VDS_DRY` or `VDS_STOP` |
+| `VDS_AUTO_DEHUMIDIFY CHAMBER=A\|B\|BOTH ENABLE=0\|1` | Turns humidity mode on or off. `ENABLE=0` also stops a running chamber |
 | `VDS_VERSION` | Reads the VDS firmware version |
 | `VDS_CONFIG` | Reads the settings stored in the VDS (fields A..J) |
 | `VDS_SET_CONFIG E=55 F=480` | Changes stored settings. Run `VDS_CONFIG` first |
+| `VDS_CLEAR_COUNTERS` | Resets both chambers' total drying time |
 | `VDS_FACTORY_RESET CONFIRM=1` | Factory reset of the VDS |
-| `VDS_DRY_STORED CHAMBER=...` | Experimental: believed to start drying with the VDS's stored settings |
-| `VDS_SEND CMD="M15"` | Experimental raw command. `M17` (firmware update mode) is always blocked. `M20` needs `CONFIRM=1` |
+| `VDS_SEND CMD="M16"` | Experimental raw command. `M17` (bootloader) is always blocked: a VDS left in its bootloader only recovers through a printer-driven firmware update. `M20` needs `CONFIRM=1` |
 
 ## Options
 
@@ -149,8 +150,9 @@ serial: auto              # auto = Creator 5 VDS socket; else /dev/ttyUSB0,
                           # /dev/serial/by-id/..., usb:<vid>:<pid> or usb:<port>
 #baud: 115200
 #poll_interval: 2         # seconds between status polls
-#max_temp: 85
-#max_minutes: 2880
+#max_temp: 85             # 45..85
+#max_minutes: 2880        # 60..2880
+#timeout: 2               # seconds, at least 2
 #log_traffic: True        # log commands and status changes to klippy.log
 #allow_stock_screen: False
 #take_over_ifs_port: False # Zmod: stop zmod_ifs so a VDS can use /dev/ttyS4
@@ -166,7 +168,7 @@ config {A..J}
 chamber_a / chamber_b:
   state ('idle' | 'drying' | 'dehumidifying'), drying, dehumidifying,
   temperature, humidity, remaining_minutes, faults, fault_codes,
-  unknown_v0, unknown_v5, unknown_v6, raw
+  humidity_mode, total_drying_minutes, control_state, raw
 ```
 
 `temperature_sensor VDS_A` / `VDS_B` give the chamber temperatures as normal
@@ -179,17 +181,17 @@ On a Creator 5 with HelixScreen and a VDS plugged in:
 1. Install and reboot. Run `VDS_STATUS`. Does it say `connected`, and do the
    temperature and humidity match the VDS screen?
 2. Run `VDS_VERSION` and `VDS_CONFIG`. Do the presets match the VDS menu?
-3. Start a short dry: `VDS_DRY CHAMBER=A TEMP=45 MINUTES=10`. Does chamber A
+3. Start a short dry: `VDS_DRY CHAMBER=A TEMP=45 MINUTES=60`. Does chamber A
    start, and does `remaining_minutes` count down? Then `VDS_STOP CHAMBER=A`.
 4. Run `VDS_REPORT` once while idle and once while drying. Write down what
    the VDS screen shows at the same time.
 5. Open an issue with the reports and the `ff_vds:` lines from `klippy.log`
    (`grep ff_vds /usr/data/logs/printer.log | tail -50`).
 
-Still unknown, and worth a note if you spot it: what status values v0, v5 and
-v6 mean (compare `raw` with the VDS screen), and what `M12`, `M15` and
-`M18 C1` do (`VDS_SEND CMD="M12 C0"` and so on, one at a time, with the
-dryer in view).
+Worth a note if you spot it: whether `VDS_PAUSE` and `VDS_CLEAR_COUNTERS`
+do what [PROTOCOL.md](PROTOCOL.md) says, and whether `humidity_mode` and
+`total_drying_minutes` match the VDS screen. The VDS sends no error replies:
+a command with a missing or out-of-range argument just gets no reply.
 
 ### VDS in the AD5X IFS socket
 

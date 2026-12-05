@@ -3,7 +3,8 @@
 # Talks to a Flashforge VDS over its serial link (115200 8N1, ASCII
 # G-code-like commands, one reply line per command). Protocol details are in
 # PROTOCOL.md. The protocol was reverse engineered from the Creator 5 stock
-# screen firmware and has not been tested on hardware yet.
+# screen firmware and checked against the Parallel-7 flashforge-api-docs wiki
+# (VDS firmware V1.0.1). It has not been tested on hardware yet.
 #
 # Runs on Zmod (ff_vds.py at the top of the repository) and Kiln OS
 # (extras/ff_vds.py). Serial I/O uses only the standard library: termios for
@@ -35,13 +36,22 @@ STOCK_SCREEN = 'firmwareExe'
 
 CHAMBER_IDS = {'A': 0, 'B': 1}
 STATE_NAMES = {2: 'drying', 1: 'dehumidifying'}
-FAULT_NAMES = ('temp_humidity_sensor', 'temperature_sensor',
-               'heater', 'fan')
+# Status fields v7..v10 (VDS firmware V1.0.1)
+FAULT_NAMES = ('humidity_sensor', 'thermistor', 'over_temperature', 'fan')
 # Error codes the stock screen shows for each fault (E002..E009)
 FAULT_CODES = {'A': ('E002', 'E003', 'E004', 'E005'),
                'B': ('E006', 'E007', 'E008', 'E009')}
 CONFIG_KEYS = 'ABCDEFGHIJ'
 CONFIG_BOOL_KEYS = 'CD'
+CONFIG_HUMIDITY_KEYS = 'AB'
+CONFIG_PRESETS = (('E', 'F'), ('G', 'H'), ('I', 'J'))
+# Valid M10 ranges. The VDS ignores a command with a value outside them and
+# sends no reply at all.
+TEMP_MIN, TEMP_MAX = 45, 85
+MINUTES_MIN, MINUTES_MAX = 60, 48 * 60
+# The VDS gives no error replies, so a missing reply is the only sign of a
+# bad command. Wait at least this long.
+MIN_TIMEOUT = 2.
 # Commands never sent through VDS_SEND
 BLOCKED_RAW = ('M17',)          # enters the VDS bootloader
 CONFIRM_RAW = ('M20',)          # factory reset
@@ -57,7 +67,7 @@ def build_dry(chamber, temp, minutes):
 def build_stop(chamber):
     return "M11 C%d" % (chamber,)
 
-def build_dry_stored(chamber):
+def build_pause(chamber):
     return "M12 C%d" % (chamber,)
 
 def build_auto_dehumidify(chamber, enable):
@@ -72,6 +82,9 @@ def build_set_config(cfg):
         parts.append("%s%d" % (key, val))
     return " ".join(parts)
 
+def build_clear_counters():
+    return "M15"
+
 def reply_ok(line):
     return line is not None and 'ok.' in line
 
@@ -82,6 +95,8 @@ def parse_status(line):
     """Parse an M14 reply. Returns a dict, or None if the frame is unusable.
 
     Format: M14 ok. <comm_fault> A:<v0> <v1>..<v10> B:<v0> <v1>..<v10>
+    VDS firmware V1.0.1 always sends 0 for comm_fault; the stock screen
+    still treats non-zero as error E001.
     """
     if line is None:
         return None
@@ -122,12 +137,13 @@ def chamber_from_values(name, vals):
         'humidity': vals[2],
         'temperature': vals[3],
         'remaining_minutes': vals[4],
+        'humidity_mode': bool(vals[5]),
+        'total_drying_minutes': vals[6],
         'faults': faults,
         'fault_codes': codes,
-        # Not identified yet (see PROTOCOL.md): v0, v5, v6
-        'unknown_v0': vals[0],
-        'unknown_v5': vals[5],
-        'unknown_v6': vals[6],
+        # Run state of a second control list inside the VDS; the stock
+        # screen ignores it
+        'control_state': vals[0],
         'raw': list(vals[:11]),
     }
 
@@ -272,9 +288,13 @@ class VDS:
         self.last_status_line = None
         self.baud = config.getint('baud', 115200)
         self.poll_interval = config.getfloat('poll_interval', 2., minval=0.1)
-        self.timeout = config.getfloat('timeout', 2., above=0.)
-        self.max_temp = config.getint('max_temp', 85, minval=30, maxval=85)
-        self.max_minutes = config.getint('max_minutes', 48 * 60, minval=1)
+        self.timeout = config.getfloat('timeout', MIN_TIMEOUT,
+                                       minval=MIN_TIMEOUT)
+        self.max_temp = config.getint('max_temp', TEMP_MAX, minval=TEMP_MIN,
+                                      maxval=TEMP_MAX)
+        self.max_minutes = config.getint('max_minutes', MINUTES_MAX,
+                                         minval=MINUTES_MIN,
+                                         maxval=MINUTES_MAX)
         self.sensors = []
         self.queue = queue.Queue()
         self.thread = None
@@ -299,8 +319,11 @@ class VDS:
                             desc=self.cmd_VDS_DRY_help)
         gc.register_command('VDS_STOP', self.cmd_VDS_STOP,
                             desc=self.cmd_VDS_STOP_help)
-        gc.register_command('VDS_DRY_STORED', self.cmd_VDS_DRY_STORED,
-                            desc=self.cmd_VDS_DRY_STORED_help)
+        gc.register_command('VDS_PAUSE', self.cmd_VDS_PAUSE,
+                            desc=self.cmd_VDS_PAUSE_help)
+        gc.register_command('VDS_CLEAR_COUNTERS',
+                            self.cmd_VDS_CLEAR_COUNTERS,
+                            desc=self.cmd_VDS_CLEAR_COUNTERS_help)
         gc.register_command('VDS_AUTO_DEHUMIDIFY',
                             self.cmd_VDS_AUTO_DEHUMIDIFY,
                             desc=self.cmd_VDS_AUTO_DEHUMIDIFY_help)
@@ -521,7 +544,9 @@ class VDS:
     def _on_generic(self, cmds, replies, quiet):
         for cmd, rep in zip(cmds, replies):
             if rep is None:
-                self.gcode.respond_info("VDS: %s -> no reply" % (cmd,))
+                self.gcode.respond_info(
+                    "VDS: %s -> no reply (the VDS also stays silent on a "
+                    "missing or out-of-range argument)" % (cmd,))
             elif not quiet or not reply_ok(rep):
                 self.gcode.respond_info("VDS: %s -> %s" % (cmd, rep))
 
@@ -542,7 +567,8 @@ class VDS:
         self.status['config'] = cfg
         if not quiet:
             self.gcode.respond_info(
-                "VDS config: humidity A=%(A)d B=%(B)d sound(C)=%(C)d "
+                "VDS config: humidity limit A=%(A)d%% B=%(B)d%% "
+                "sound(C)=%(C)d "
                 "notify(D)=%(D)d PLA %(E)dC/%(F)dmin PETG %(G)dC/%(H)dmin "
                 "ABS %(I)dC/%(J)dmin" % cfg)
 
@@ -575,6 +601,8 @@ class VDS:
                 continue
             txt = ("Chamber %s: %s, %dC, %d%% RH" % (
                 name, ch['state'], ch['temperature'], ch['humidity']))
+            if ch['humidity_mode']:
+                txt += ", humidity mode on"
             if ch['drying']:
                 txt += ", %d:%02d left" % (ch['remaining_minutes'] // 60,
                                            ch['remaining_minutes'] % 60)
@@ -589,8 +617,9 @@ class VDS:
                         "MINUTES=<min>")
     def cmd_VDS_DRY(self, gcmd):
         ids, name = self._get_chambers(gcmd)
-        temp = gcmd.get_int('TEMP', minval=20, maxval=self.max_temp)
-        minutes = gcmd.get_int('MINUTES', minval=1, maxval=self.max_minutes)
+        temp = gcmd.get_int('TEMP', minval=TEMP_MIN, maxval=self.max_temp)
+        minutes = gcmd.get_int('MINUTES', minval=MINUTES_MIN,
+                               maxval=self.max_minutes)
         chamber = 2 if name == 'BOTH' else ids[0]
         self._enqueue([build_dry(chamber, temp, minutes)])
         gcmd.respond_info("VDS: drying chamber %s at %dC for %d min"
@@ -601,15 +630,22 @@ class VDS:
         ids, name = self._get_chambers(gcmd)
         self._enqueue([build_stop(i) for i in ids])
 
-    cmd_VDS_DRY_STORED_help = ("EXPERIMENTAL: start drying with the VDS's "
-                               "stored settings (M12)")
-    def cmd_VDS_DRY_STORED(self, gcmd):
+    cmd_VDS_PAUSE_help = ("Pause drying (keeps target and time until the "
+                          "next VDS_DRY or VDS_STOP): VDS_PAUSE "
+                          "CHAMBER=A|B|BOTH")
+    def cmd_VDS_PAUSE(self, gcmd):
         ids, name = self._get_chambers(gcmd)
-        self._enqueue([build_dry_stored(i) for i in ids])
+        self._enqueue([build_pause(i) for i in ids])
+
+    cmd_VDS_CLEAR_COUNTERS_help = ("Reset both chambers' total drying time "
+                                   "(M15)")
+    def cmd_VDS_CLEAR_COUNTERS(self, gcmd):
+        self._enqueue([build_clear_counters()])
 
     cmd_VDS_AUTO_DEHUMIDIFY_help = ("Auto-dehumidification on/off: "
                                     "VDS_AUTO_DEHUMIDIFY CHAMBER=A|B|BOTH "
-                                    "ENABLE=0|1")
+                                    "ENABLE=0|1 (0 also stops a running "
+                                    "chamber)")
     def cmd_VDS_AUTO_DEHUMIDIFY(self, gcmd):
         ids, name = self._get_chambers(gcmd)
         enable = gcmd.get_int('ENABLE', minval=0, maxval=1)
@@ -641,12 +677,18 @@ class VDS:
             changed = True
         if not changed:
             raise gcmd.error("No fields given (A..J)")
-        for t, m in (('E', 'F'), ('G', 'H'), ('I', 'J')):
-            if not 20 <= new[t] <= self.max_temp:
-                raise gcmd.error("%s=%d out of range 20..%d"
-                                 % (t, new[t], self.max_temp))
-            if not 1 <= new[m] <= self.max_minutes:
-                raise gcmd.error("%s=%d out of range" % (m, new[m]))
+        for key in CONFIG_HUMIDITY_KEYS:
+            if not 0 <= new[key] <= 100:
+                raise gcmd.error("%s=%d out of range 0..100 (%% RH)"
+                                 % (key, new[key]))
+        for t, m in CONFIG_PRESETS:
+            if not TEMP_MIN <= new[t] <= self.max_temp:
+                raise gcmd.error("%s=%d out of range %d..%d"
+                                 % (t, new[t], TEMP_MIN, self.max_temp))
+            if not MINUTES_MIN <= new[m] <= self.max_minutes:
+                raise gcmd.error("%s=%d out of range %d..%d"
+                                 % (m, new[m], MINUTES_MIN,
+                                    self.max_minutes))
         self._enqueue([build_set_config(new), 'M22'], self._on_config)
 
     cmd_VDS_FACTORY_RESET_help = "Factory reset the VDS (needs CONFIRM=1)"
@@ -662,7 +704,9 @@ class VDS:
         cmd = gcmd.get('CMD').strip()
         word = cmd.split()[0].upper() if cmd else ''
         if word in BLOCKED_RAW:
-            raise gcmd.error("%s is blocked (enters VDS bootloader)" % word)
+            raise gcmd.error("%s is blocked (the VDS reboots into its "
+                             "bootloader and only a printer-driven firmware "
+                             "update recovers it)" % word)
         if word in CONFIRM_RAW and gcmd.get_int('CONFIRM', 0) != 1:
             raise gcmd.error("%s needs CONFIRM=1" % word)
         self._enqueue([cmd])

@@ -1,20 +1,27 @@
 # Flashforge VDS serial protocol
 
-Reverse engineered from the Creator 5 stock screen binary
-`/usr/prog/PROGRAM/software/firmwareExe` (MIPS32 LE, md5 `decae3157709b8de8e4aac8cb63952eb`,
-stock firmware installed on 2026-12-01). Static analysis only, using Ghidra 12.2 headless. **Nothing
-here has been checked against a real VDS yet.** Items marked *unconfirmed* are guesses from the
+Two independent sources, both static analysis. **Nothing here has been checked against a real VDS
+yet.**
+
+1. **Printer side:** reverse engineered from the Creator 5 stock screen binary
+   `/usr/prog/PROGRAM/software/firmwareExe` (MIPS32 LE, md5 `decae3157709b8de8e4aac8cb63952eb`,
+   stock firmware installed on 2026-12-01) with Ghidra 12.2 headless.
+2. **VDS side:** the [Creator 5 VDS Drying Box](https://gitlab.com/parallel-7/flashforge-api-docs/-/wikis/Creator-5-VDS-Drying-Box)
+   page of the Parallel-7 flashforge-api-docs wiki, written from a study of the VDS's own firmware
+   (V1.0.1). Marked "wiki" below.
+
+Where the two agree, the table gives no source. Items marked *unconfirmed* are guesses from the
 code paths around them.
 
 ## Transport
 
 | Item | Value | Source |
 |---|---|---|
-| Port on the C5 | `/dev/ttyS3` (the 4-pin VDS socket) | `FUN_00a82cf8` builds `DryingService("/dev/ttyS3", 115200, 100)` |
-| Baud | 115200 | same call, `0x1c200` |
+| Port on the C5 | `/dev/ttyS3` (the 4-pin VDS socket) | `FUN_00a82cf8` builds `DryingService("/dev/ttyS3", 115200, 100)`; wiki |
+| Baud | 115200 | same call, `0x1c200`; wiki |
 | Framing | 8N1, raw, `CLOCAL`, `CREAD`, no flow control | `FUN_00c1f374`: `cfmakeraw`, `c_cflag \|= CS8\|CREAD\|CLOCAL` |
-| Line end | `\n` on commands, replies read up to `\n` | builders append `"\n"`, reader waits for a line |
-| Reply timeout | 2000 ms | every `DryingService` command uses `readLine(..., 2000)` |
+| Line end | Commands end with LF. Replies end with CR LF | builders append `"\n"`; wiki |
+| Reply timeout | 2000 ms. The wiki says to wait at least 2 s | every `DryingService` command uses `readLine(..., 2000)` |
 | Retries | 2 attempts with 100 ms between them | `FUN_00c1389c` worker loop |
 | Status poll | every 100 ms while subscribed | constructor arg `100` |
 | Input flush | before every command | `FUN_00c1feec` |
@@ -22,27 +29,34 @@ code paths around them.
 The transport class also accepts `unix:<path>` and then talks over a Unix socket instead of the
 tty, which suggests Flashforge tests against an emulator.
 
-All traffic is ASCII text. Each command gets exactly one reply line. A command succeeded when its
-reply contains `ok.`.
+All traffic is ASCII text. A command is `M<n>` followed by letter/value pairs in any order; the
+VDS ignores letters it does not know. A successful command gets exactly one reply line that starts
+with `M<n> ok.`.
+
+**No error replies (wiki).** A command with a missing required argument, or with a value outside
+its valid range, gets no reply at all. A timeout is the only sign of a bad command.
+
+**Chamber selector:** `C0` = chamber A, `C1` = chamber B, `C2` = both.
 
 ## Commands
 
-The internal command enum is in brackets. "UI caller" is the stock screen code that sends it.
+The internal command enum of the stock screen is in brackets.
 
 | Cmd | Syntax | Meaning | Reply |
 |---|---|---|---|
-| M10 [0] | `M10 C<ch> L<temp> S<min>` | Start drying. `ch` 0=A, 1=B, 2=both. `temp` °C, `min` minutes. UI sends the preset values for chamber A when `ch`=2 | `... ok.` |
-| M11 [2] | `M11 C<ch>` | Stop drying in chamber `ch` (0/1). The UI asks "Confirm to stop drying of Chamber A?" first and sends it once per chamber for "both" | `... ok.` |
-| M12 [1] | `M12 C<ch>` | *Unconfirmed:* start drying with the settings stored in the VDS. Sent from the `HandyDrying` page for A, B or both (once per chamber) | `... ok.` |
-| M13 [3] | `M13 C<ch> L<0\|1>` | Turn auto-dehumidification on or off for one chamber. Sent from `HumidityModeSettings` | `... ok.` |
+| M10 [0] | `M10 C<ch> L<temp> S<min>` | Start drying. `temp` 45–85 °C, `min` 60–2880 (1–48 h). The stock UI sends the preset values for chamber A when `ch`=2 | `M10 ok.` |
+| M11 [2] | `M11 C<ch>` | Stop drying. The stock UI asks "Confirm to stop drying of Chamber A?" first and sends it once per chamber for "both" | `M11 ok.` |
+| M12 [1] | `M12 C<ch>` | Pause drying (wiki). The VDS keeps the live target and the remaining time until the next M10 or M11. The stock UI sends it from the `HandyDrying` page, once per chamber | `M12 ok.` |
+| M13 [3] | `M13 C<ch> L<0\|1>` | Humidity mode off or on for one chamber. The setting persists. `L0` also stops a running chamber (wiki). Sent from `HumidityModeSettings` | `M13 ok.` |
 | M14 | `M14` | Status poll, see below | `M14 ok. ...` |
-| M15 [11] | `M15` | *Unknown.* Builder exists, no UI caller found | `... ok.` |
-| M15 [4] | `M15 C<a> S<b>` | *Unknown.* Builder exists, no UI caller found | `... ok.` |
-| M16 [5] | `M16` | Firmware version | `M16 ok. V<version>_<suffix>` (the UI shows the text from `V` up to `_`) |
-| M17 [6] | `M17` | Enter bootloader to prepare a firmware upgrade. **Do not send** unless you are flashing VDS firmware | `... ok.` |
-| M18 [10] | `M18 C<0\|1>` | *Unknown* global on/off. No UI caller found | `... ok.` |
-| M20 [9] | `M20` | Factory reset of the VDS | contains `ok` |
-| M21 [7] | `M21 A<a> B<b> C<0\|1> D<0\|1> E<e> F<f> G<g> H<h> I<i> J<j>` | Write device config, see below | `... ok.` |
+| M15 [11] | `M15` | Clear both chambers' cumulative drying time (status field v6) (wiki) | `M15 ok.` |
+| M15 [4] | `M15 C<a> S<b>` | *Unknown.* The stock screen has a builder for it but no UI caller. The wiki lists only the plain `M15` | `... ok.` |
+| M16 [5] | `M16` | Firmware version | `M16 ok. V1.0.1`. The stock screen also accepts `V<version>_<suffix>` and shows the text up to `_` |
+| M17 [6] | `M17` | Enter the bootloader for a firmware update. The VDS writes a flag, resets and **never replies** (wiki). **Never send by hand:** a VDS waiting in its bootloader only recovers through a full printer-driven update | none |
+| M18 [10] | `M18 C<0\|1>` | Fan control (wiki). Sets or clears two hardware output bits together, with inverted polarity: `C0` sets them, `C1` clears them. No stock UI caller | `M18 ok.` |
+| M19 | `M19` | Reserved. Empty handler (wiki) | none |
+| M20 [9] | `M20` | Factory reset: restore defaults, stop any running chamber, persist | `M20 ok.` |
+| M21 [7] | `M21 A<a> B<b> C<0\|1> D<0\|1> E<e> F<f> G<g> H<h> I<i> J<j>` | Write device config, see below. All ten letters are required | `M21 ok.` |
 | M22 [8] | `M22` | Read device config | `M22 ok. a b c d e f g h i j` |
 
 ### M14 status reply
@@ -52,46 +66,65 @@ M14 ok. <comm_fault> A:<v0> <v1> <v2> ... <v10> B:<v0> <v1> ... <v10>
 ```
 
 - Tokens are split on spaces.
-- `comm_fault`: non-zero means the VDS reports a fault on its link to the screen (UI error E001,
-  code 0x219).
+- `comm_fault`: the stock screen treats non-zero as error E001 (code 0x219, fault on the link to
+  the screen). The wiki says VDS firmware V1.0.1 always sends 0 here.
 - Each chamber block starts with `A:` or `B:` with `v0` attached, followed by 10 plain integers.
-  A block with fewer than 11 values is dropped and the previous state is kept.
+  The stock screen drops a block with fewer than 11 values and keeps the previous state.
 - If the reply contains `Boot`, the VDS is in its bootloader. The screen then counts 3 such
   replies and offers a firmware upgrade.
 
-| Value | Meaning | Evidence |
-|---|---|---|
-| v0 | *Unknown*, not read by the screen | `readStatus` skips index 0 |
-| v1 | State: 2 = drying, 1 = auto-dehumidifying, other = idle | stored as two flags; `MainWindow:DryingCheck` pops "Chamber A drying completed" when the drying flag drops (3× debounce) |
-| v2 | Humidity, % | `SingleBoxSettingsFrag` shows it next to `water.png` |
-| v3 | Temperature, °C | shown next to `temp_32.png` |
-| v4 | Remaining time, minutes | shown as `HH:MM` under "Remaining time" |
-| v5 | *Unknown* flag | stored, not read by any UI path found |
-| v6 | *Unknown* integer | stored, not read by any UI path found |
-| v7 | Fault: temperature/humidity sensor | E002 (A) / E006 (B) |
-| v8 | Fault: temperature sensor | E003 / E007 |
-| v9 | Fault: heating module | E004 / E008 |
-| v10 | Fault: fan | E005 / E009 |
+| Value | Meaning | ff-vds field | Stock screen |
+|---|---|---|---|
+| v0 | Run state of a second control list inside the VDS (wiki) | `control_state` | ignored (`readStatus` skips index 0) |
+| v1 | State: 2 = timed drying, 1 = drying started by humidity mode, other = idle | `state` | `MainWindow:DryingCheck` pops "Chamber A drying completed" when the drying flag drops (3× debounce) |
+| v2 | Relative humidity, % | `humidity` | shown next to `water.png` |
+| v3 | Temperature, °C | `temperature` | shown next to `temp_32.png` |
+| v4 | Remaining time, minutes | `remaining_minutes` | shown as `HH:MM` under "Remaining time" |
+| v5 | Humidity mode enabled (wiki) | `humidity_mode` | stored, not shown |
+| v6 | Cumulative drying time, minutes; cleared by `M15` (wiki) | `total_drying_minutes` | stored, not shown |
+| v7 | Fault: humidity sensor reply failed its data check | `humidity_sensor` | E002 (A) / E006 (B) |
+| v8 | Fault: thermistor open or shorted. Temperature reads 0 and the VDS pauses the chamber | `thermistor` | E003 / E007 |
+| v9 | Fault: over-temperature, above 99.99 °C | `over_temperature` | E004 / E008 |
+| v10 | Fault: a fan runs but reports too few speed pulses for 3 check periods. The VDS pauses the chamber | `fan` | E005 / E009 |
 
 UI error codes: E001 = 0x219, then A faults 0x21a–0x21d, B faults 0x21e–0x221.
 
+The wiki says the humidity sensor sits on a two-wire bus that also holds a small memory chip.
+
 ### M21 / M22 config
 
-Field order is the same in both commands. The stock UI groups them as:
+Field order is the same in both commands. M22 output can be sent back as M21 input unchanged.
 
 | Field | Type | Meaning |
 |---|---|---|
-| A | int | Auto-dehumidification humidity value. *Unconfirmed* whether this is the threshold or the target |
-| B | int | The other of threshold / target humidity |
-| C | bool | *Unconfirmed:* drying completion sound |
-| D | bool | *Unconfirmed:* drying completion notification. The screen also copies it into the flag that gates its "drying completed" popup |
-| E, F | int | Preset 1 (PLA series): temperature °C, time minutes |
+| A | int | Humidity limit for chamber A, % RH. The VDS stores it ×100 and M22 divides by 100 (wiki) |
+| B | int | Humidity limit for chamber B, same format |
+| C | bool | Flag. *Unconfirmed:* the stock UI uses it as the drying completion sound |
+| D | bool | Flag. *Unconfirmed:* the stock UI uses it as the drying completion notification, and copies it into the flag that gates its "drying completed" popup |
+| E, F | int | Preset 1 (stock UI: PLA series): temperature °C, time minutes |
 | G, H | int | Preset 2 (PETG series): temperature °C, time minutes |
 | I, J | int | Preset 3 (ABS and others): temperature °C, time minutes |
 
 The screen also keeps its own per-material preset table (`/usr/data/firmwareRes/config/filament_drying.conf`
 once edited, compiled-in defaults otherwise) and warns "Temperature set too high; the material may
-soften." Those limits are UI-side; the VDS limit is 85 °C according to Flashforge.
+soften." Those limits are UI-side; the VDS limit is 85 °C.
+
+### Defaults (wiki, restored by M20)
+
+| Item | Default |
+|---|---|
+| Chamber A / B temperature | 50 °C |
+| Chamber A / B time | 480 min (8 h) |
+| Humidity limits A / B | 50.00 % / 30.00 % |
+| Preset 1 | 50 °C, 8 h |
+| Preset 2 | 60 °C, 8 h |
+| Preset 3 | 80 °C, 8 h |
+
+### Firmware update
+
+After each printer update the stock firmware compares the M16 reply with the version in a
+`VDS_V*.hex` file from the update package. A mismatch starts a flash through M17, with no dialog
+on the screen (wiki). ff-vds never flashes the VDS and blocks M17 in `VDS_SEND`.
 
 ## Code map (firmwareExe virtual addresses)
 
@@ -122,20 +155,22 @@ Per chamber, stride 0x18 (A at +0x00, B at +0x18):
 | +0x04 | humidity (v2) |
 | +0x08 | remaining minutes (v4) |
 | +0x0c | drying (v1 == 2) |
-| +0x0d | auto-dehumidifying (v1 == 1) |
-| +0x0e | v5 != 0 |
+| +0x0d | humidity mode drying (v1 == 1) |
+| +0x0e | humidity mode enabled (v5 != 0) |
 | +0x0f…+0x12 | faults v7…v10 |
-| +0x14 | v6 |
+| +0x14 | cumulative drying time (v6) |
 
 Then +0x30 = comm fault (status token 2 != 0), +0x31 = bootloader mode.
 
 ## Open questions (need a capture from a real VDS)
 
-1. What M12, M15, M15 C S and M18 do.
-2. What status v0, v5 and v6 are. Likely candidates: target temperature, heater or fan state, door or lid sensor.
-3. Which of M21 A/B is the threshold and which is the target.
-4. The VDS socket pinout and logic level. This must be known before anyone wires a USB-serial
-   adapter to a VDS on an AD5X.
+1. Everything above, on real hardware: both sources are static analysis.
+2. What `M15 C<a> S<b>` does, if the VDS accepts it at all.
+3. What the M21 C and D flags do inside the VDS.
+4. How a paused chamber (M12) shows in M14 v1, and whether anything other than a new M10
+   resumes it.
+5. The VDS socket pinout and logic level. Neither source covers it. This must be known before
+   anyone wires a USB-serial adapter to a VDS on an AD5X.
 
    **Field report (December 2026):** a VDS plugged into an AD5X's IFS socket (`/dev/ttyS4`, IFS
    unplugged, Zmod) was not damaged. The tester describes the port as RS-485. The VDS did not
