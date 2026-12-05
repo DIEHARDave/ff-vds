@@ -50,7 +50,7 @@ Add to `mod_data/user.moonraker.conf`:
 ```ini
 [update_manager ff-vds]
 type: git_repo
-channel: dev
+channel: stable
 path: /root/printer_data/config/mod_data/plugins/ff-vds
 origin: https://github.com/DIEHARDave/ff-vds.git
 is_system_service: False
