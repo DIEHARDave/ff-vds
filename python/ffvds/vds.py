@@ -204,12 +204,46 @@ def detect_model(git_config=ZMOD_GIT_CONFIG, markers=C5_MARKERS,
         return 'c5'
     return None
 
+def own_kernel(cmdline='/proc/cmdline'):
+    """True on Kiln OS's own kernel (ad5x.kernel=own): it has the USB serial
+    drivers, and /dev/ttyUSB* / ttyACM* belong to group dialout, which
+    klipper is in. False on the stock kernel Kiln falls back to (no
+    drivers: usbfs and the root part's USB watcher) and everywhere else."""
+    try:
+        with open(cmdline) as f:
+            return 'ad5x.kernel=own' in f.read().split()
+    except (IOError, OSError):
+        return False
+
+
+def by_id_names(by_id='/dev/serial/by-id'):
+    """{real tty path: /dev/serial/by-id path}: names that stay the same
+    when the adapter is plugged into another port or the order changes."""
+    names = {}
+    try:
+        entries = sorted(os.listdir(by_id))
+    except OSError:
+        return names
+    for entry in entries:
+        link = os.path.join(by_id, entry)
+        names.setdefault(os.path.realpath(link), link)
+    return names
+
+
 def list_ports():
-    """[(path, description)] of serial ports a VDS adapter could be on."""
+    """[(path, description)] of serial ports a VDS adapter could be on. A
+    tty with a /dev/serial/by-id name is listed under that name."""
     out = []
     try:
-        ports = serial_port.usb_serial_ports() + usb_serial.usb_ports()
-        for path, vid, pid, product in ports:
+        names = by_id_names()
+        for path, vid, pid, product in serial_port.usb_serial_ports():
+            stable = names.get(os.path.realpath(path))
+            desc = "%s:%s %s" % (vid, pid, product)
+            if stable:
+                out.append((stable, "%s (%s)" % (desc, path)))
+            else:
+                out.append((path, desc))
+        for path, vid, pid, product in usb_serial.usb_ports():
             out.append((path, "%s:%s %s" % (vid, pid, product)))
     except Exception as e:  # no usbfs access, unusual sysfs
         out.append(("usb:", "USB ports not readable (%s)" % (e,)))
@@ -371,10 +405,11 @@ class VDS:
                 # enabled before the adapter is configured.
                 port = None
                 setup_error = (
-                    "set 'serial:' in [ff_vds]: /dev/ttyUSB0 (or a "
-                    "/dev/serial/by-id path) with a USB serial driver, "
-                    "usb:<vid>:<pid> such as usb:1a86:7523 without one "
-                    "(Kiln OS). VDS_PORTS PROBE=1 finds it, VDS_SET_PORT "
+                    "set 'serial:' in [ff_vds]: a /dev/serial/by-id path "
+                    "or /dev/ttyUSB0 with a USB serial driver (Zmod, Kiln "
+                    "OS), usb:<vid>:<pid> such as usb:1a86:7523 without one "
+                    "(Kiln OS on the stock kernel). VDS_PORTS PROBE=1 finds "
+                    "it, VDS_SET_PORT "
                     "saves it. Only the Creator 5 has a known VDS socket.")
         self.port = port
         self.allow_stock_screen = config.getboolean('allow_stock_screen',
@@ -876,7 +911,13 @@ class VDS:
         lines = ["VDS_PORTS (current: %s)" % (self.port,)]
         lines += ["%s  %s" % p for p in ports] or ["no USB serial ports found"]
         if self.platform == 'kiln':
-            lines.append("Kiln OS: use the usb:... name, or usb:<vid>:<pid>")
+            if own_kernel():
+                lines.append("Kiln OS: use the /dev/... name (usb:... names "
+                             "are only for the stock kernel)")
+            else:
+                lines.append("Kiln OS on the stock kernel: use the usb:... "
+                             "name, or usb:<vid>:<pid> (needs ENABLE_PLUGIN "
+                             "NAME=ff-vds ROOT=1)")
         if probe:
             if self.probing:
                 raise gcmd.error("VDS_PORTS: a probe is already running")

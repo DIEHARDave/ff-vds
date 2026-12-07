@@ -536,6 +536,32 @@ def test_set_port():
     print("set port OK")
 
 
+def test_kiln_ports():
+    import tempfile
+    d = tempfile.mkdtemp()
+    try:
+        cmd = os.path.join(d, 'cmdline')
+        with open(cmd, 'w') as f:
+            f.write("console=ttyS0 rootwait ad5x.kernel=own panic=10\n")
+        assert vds.own_kernel(cmd)
+        with open(cmd, 'w') as f:
+            f.write("console=ttyS0 rootwait\n")
+        assert not vds.own_kernel(cmd)
+        assert not vds.own_kernel(os.path.join(d, 'missing'))
+        by_id = os.path.join(d, 'by-id')
+        os.mkdir(by_id)
+        tty = os.path.join(d, 'ttyUSB0')
+        open(tty, 'w').close()
+        link = os.path.join(by_id, 'usb-1a86_USB_Serial-if00-port0')
+        os.symlink(tty, link)
+        assert vds.by_id_names(by_id) == {os.path.realpath(tty): link}
+        assert vds.by_id_names(os.path.join(d, 'none')) == {}
+    finally:
+        import shutil
+        shutil.rmtree(d)
+    print("kiln ports OK")
+
+
 if __name__ == '__main__':
     test_helpers()
     test_detection()
@@ -544,3 +570,4 @@ if __name__ == '__main__':
     test_end_to_end()
     test_probe()
     test_set_port()
+    test_kiln_ports()

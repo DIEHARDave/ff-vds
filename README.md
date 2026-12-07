@@ -34,13 +34,15 @@ HelixScreen and macros. It can also start and stop drying from G-code.
 | Creator 5 / 5 Pro with Zmod and the **stock screen** | same | Not supported: the stock screen opens the VDS port itself. ff-vds will not open the port while it runs |
 | AD5X, VDS in the **IFS socket** | IFS unplugged, VDS cable in its socket (`/dev/ttyS4`) | **Works** (one tester, Zmod), see [below](#vds-in-the-ad5x-ifs-socket) |
 | AD5X with Zmod, **IFS and VDS together** | USB to RS-485 adapter (`/dev/ttyUSB0`) | Wiring known, adapter route not yet tested, see [below](#ad5x-ifs-and-vds-together) |
-| AD5X with Kiln OS, IFS and VDS together | USB to RS-485 adapter over usbfs (`usb:1a86:7523`) | Same |
+| AD5X with Kiln OS, IFS and VDS together | USB to RS-485 adapter (`/dev/serial/by-id/...` or `/dev/ttyUSB0`) | Same |
 
 | Any Klipper printer (Voron, Sovol, Pi, ...) | USB to RS-485 adapter (`/dev/ttyUSB*`) | Installer ready ([below](#install-on-other-klipper-printers)); adapter route not yet tested |
 
-Kiln OS on the AD5X has no USB serial drivers, so ff-vds talks to CH340/CH341,
-CP210x and CDC-ACM adapters itself. PL2303 and FTDI adapters only work where
-the kernel has their drivers (Zmod).
+Kiln OS's own kernel has the USB serial drivers (CH340/CH341, CP210x, FTDI,
+PL2303, CDC-ACM), and Klipper may open `/dev/ttyUSB*` and `/dev/ttyACM*`
+there. Only a printer that fell back to the stock AD5X kernel has no
+drivers: there ff-vds talks to CH340/CH341, CP210x and CDC-ACM adapters
+itself, over usbfs (`usb:...` names), with the help of the root part.
 
 ## Install on Zmod
 
@@ -72,15 +74,20 @@ cd /data/ad5x/plugins
 git clone https://github.com/DIEHARDave/ff-vds.git
 ```
 
-Then in the console: `ENABLE_PLUGIN NAME=ff-vds ROOT=1`. `ROOT=1` lets the
-plugin's root part start a small USB watcher that gives Klipper access to
-the USB-serial adapter. Plug the adapter in and run `VDS_PORTS`. Put the port
-it shows in your own config (`local.cfg`) and RESTART:
+Then in the console: `ENABLE_PLUGIN NAME=ff-vds ROOT=1`. Kiln asks for
+`ROOT=1` because the plugin has a root part: it links the VDS Dryer screen
+plugin, and on the stock AD5X kernel it starts a small USB watcher that gives
+Klipper the adapter's USB device. Kiln's own kernel needs no watcher. Plug
+the adapter in and run `VDS_PORTS PROBE=1`. Save the port it finds with
+`VDS_SET_PORT`, or put it in your own config (`local.cfg`), and RESTART:
 
 ```ini
 [ff_vds]
-serial: usb:1a86:7523     # or the usb:1-1.2 name VDS_PORTS lists
+serial: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0   # the name VDS_PORTS lists
 ```
+
+On the stock kernel, VDS_PORTS lists `usb:...` names instead (such as
+`usb:1a86:7523`).
 
 Updates come through Software Updates in Mainsail/Fluidd (`ff-vds`).
 To remove it: `DISABLE_PLUGIN NAME=ff-vds`.
@@ -313,9 +320,9 @@ USB ports. The adapter we use is on the
 What the adapter must be:
 
 - **USB to RS-485** (not RS-232, not a TTL/UART adapter).
-- A **CH340/CH341 or CP2102** chip. Kiln OS has no USB serial drivers, so
-  ff-vds talks to these chips itself there. FTDI and PL2303 adapters only work
-  where the kernel has their drivers (Zmod).
+- A **CH340/CH341 or CP2102** chip. These work everywhere, also on the stock
+  AD5X kernel (no drivers), where ff-vds talks to them itself. FTDI and PL2303
+  adapters need the kernel's drivers (Zmod, Kiln OS's own kernel).
 - **Automatic direction control**. Nearly every small USB RS-485 dongle has
   it; ff-vds can't switch direction itself.
 - Terminals for **A, B and GND**.
@@ -354,7 +361,9 @@ RESTART
 
    With HelixScreen, "Find the VDS on a USB port" on the VDS Dryer page does
    steps 4 and 5 for you. Or set `serial: /dev/ttyUSB0` in `[ff_vds]`
-   yourself (Kiln OS: the `usb:...` name) and reboot.
+   yourself (the `/dev/serial/by-id/...` name VDS_PORTS lists stays the same
+   if you move the adapter to another USB port; Kiln OS on the stock kernel:
+   the `usb:...` name) and reboot.
 
 No `take_over_ifs_port` here: Zmod's IFS driver keeps the IFS socket.
 
