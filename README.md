@@ -1,15 +1,15 @@
 # ff-vds
 
 > [!CAUTION]
-> ## ⚠️ EXPERIMENTAL: not yet tested with a real VDS
+> ## ⚠️ EXPERIMENTAL: one tester so far
 >
 > - The protocol was **reverse engineered** from the Creator 5 stock
->   firmware. No one has controlled a VDS with ff-vds yet.
+>   firmware. One tester has run ff-vds with a real VDS (AD5X, IFS socket):
+>   status, start, pause, stop and auto dehumidify worked.
 > - Commands could do the wrong thing, or nothing. **Stay with the dryer**
 >   while testing, and stop it from its own screen if anything looks wrong.
-> - **Wiring is unconfirmed.** Measure before connecting a VDS to anything
->   other than a Creator 5's VDS socket. A wrong pin can destroy the dryer's
->   controller.
+> - **Wiring:** the VDS link is RS-485 (data A, data B, GND). Which wire is A
+>   isn't confirmed. Never connect the IFS socket's +24 V pin to an adapter.
 > - Not affiliated with or supported by Flashforge. Use at your own risk.
 
 > **Parts:** the printers, boards, readers and other gear that go with this project are listed at [projects.die-hard.net/gear](https://projects.die-hard.net/gear) (Amazon affiliate links).
@@ -22,10 +22,9 @@ printer with Moonraker. It shows both chambers
 HelixScreen and macros. It can also start and stop drying from G-code.
 
 > **Testers wanted.** The protocol was worked out from the Creator 5 stock
-> firmware. Nobody has run this on a real VDS yet. If you have a Creator 5
-> (Pro) with a VDS, please try it and send a report (see
-> [Testing](#testing)). On the AD5X, a VDS in the IFS socket is the next
-> test ([details](#vds-in-the-ad5x-ifs-socket)).
+> firmware. One tester runs it on an AD5X with the VDS in the IFS socket. If
+> you have a Creator 5 (Pro) with a VDS, please try it and send a report (see
+> [Testing](#testing)).
 
 ## Supported setups
 
@@ -33,11 +32,11 @@ HelixScreen and macros. It can also start and stop drying from G-code.
 |---|---|---|
 | Creator 5 / 5 Pro with Zmod and **HelixScreen** (or headless) | VDS cable in the printer's VDS socket (`/dev/ttyS3`, found automatically) | Ready to test |
 | Creator 5 / 5 Pro with Zmod and the **stock screen** | same | Not supported: the stock screen opens the VDS port itself. ff-vds will not open the port while it runs |
-| AD5X with Zmod | USB-serial adapter, kernel driver (`/dev/ttyUSB0`) | Needs the VDS socket pinout and signal level first. Do not wire it yet |
-| AD5X with Kiln OS | USB-serial adapter driven over usbfs (`usb:1a86:7523`) | Same: wait for the pinout |
-| AD5X, VDS in the **IFS socket** | IFS unplugged, VDS cable in its socket (`/dev/ttyS4`) | Plugged in by a tester with no damage. ff-vds talking to it is the next test, see [below](#vds-in-the-ad5x-ifs-socket) |
+| AD5X, VDS in the **IFS socket** | IFS unplugged, VDS cable in its socket (`/dev/ttyS4`) | **Works** (one tester, Zmod), see [below](#vds-in-the-ad5x-ifs-socket) |
+| AD5X with Zmod, **IFS and VDS together** | USB to RS-485 adapter (`/dev/ttyUSB0`) | Wiring known, adapter route not yet tested, see [below](#ad5x-ifs-and-vds-together) |
+| AD5X with Kiln OS, IFS and VDS together | USB to RS-485 adapter over usbfs (`usb:1a86:7523`) | Same |
 
-| Any Klipper printer (Voron, Sovol, Pi, ...) | USB adapter (`/dev/ttyUSB*`) | Installer ready ([below](#install-on-other-klipper-printers)); wiring not confirmed |
+| Any Klipper printer (Voron, Sovol, Pi, ...) | USB to RS-485 adapter (`/dev/ttyUSB*`) | Installer ready ([below](#install-on-other-klipper-printers)); adapter route not yet tested |
 
 Kiln OS on the AD5X has no USB serial drivers, so ff-vds talks to CH340/CH341,
 CP210x and CDC-ACM adapters itself. PL2303 and FTDI adapters only work where
@@ -258,12 +257,12 @@ The AD5X's IFS socket is a serial port (`/dev/ttyS4`) at the same 115200 baud
 as the Creator 5's VDS socket, so a VDS plugged into it (IFS unplugged) needs
 no adapter.
 
-**Field report (December 2026):** a tester plugged a VDS into an AD5X's IFS
-socket on Zmod. The VDS was not damaged. It stayed silent while Zmod's IFS
-driver polled it with IFS commands (`F13`), and that driver then kept
-retrying the port. ff-vds was not installed in that run, so whether it can
-talk to the VDS there is the next test. One report so far; socket
-measurements are still welcome (the "Socket measurements" issue form).
+**Field reports (December 2026):** a tester runs a VDS in an AD5X's IFS
+socket on Zmod with ff-vds: status, `VDS_DRY`, `VDS_PAUSE`, `VDS_STOP` and
+`VDS_AUTO_DEHUMIDIFY` all work (VDS firmware V1.0.3). The link is RS-485;
+the VDS uses three pins of the socket (data A, data B, GND) and takes no
+power from it. The catch: the IFS has to stay unplugged. To run both, see
+[AD5X: IFS and VDS together](#ad5x-ifs-and-vds-together).
 
 To try it:
 
@@ -290,6 +289,47 @@ ff-vds refuses `/dev/ttyS4` while an IFS driver still uses it, and
 
 To go back: remove these lines (and `enable: False` on Kiln OS), turn the
 printer off, plug the IFS back in.
+
+### AD5X: IFS and VDS together
+
+The AD5X has one IFS socket. To keep the IFS in it and still run the VDS,
+connect the VDS through a **USB to RS-485 adapter** in one of the printer's
+USB ports. The adapter we use is on the
+[gear page](https://projects.die-hard.net/gear) (Amazon affiliate link).
+
+What the adapter must be:
+
+- **USB to RS-485** (not RS-232, not a TTL/UART adapter).
+- A **CH340/CH341 or CP2102** chip. Kiln OS has no USB serial drivers, so
+  ff-vds talks to these chips itself there. FTDI and PL2303 adapters only work
+  where the kernel has their drivers (Zmod).
+- **Automatic direction control**. Nearly every small USB RS-485 dongle has
+  it; ff-vds can't switch direction itself.
+- Terminals for **A, B and GND**.
+
+Wiring, printer off:
+
+1. Connect the VDS cable's ground wire to the adapter's GND and its two data
+   wires to A and B. Leave the socket's +24 V pin unconnected (the VDS doesn't
+   use it, and 24 V destroys the adapter).
+2. Which data wire is A isn't confirmed yet. If `VDS_STATUS` reports no
+   reply, swap A and B. A swap does no harm.
+3. Plug the adapter into the printer, the IFS back into its socket, and run
+   `VDS_PORTS`.
+
+```ini
+[ff_vds]
+serial: /dev/ttyUSB0      # Zmod; Kiln OS: the usb:... name VDS_PORTS shows
+```
+
+No `take_over_ifs_port` here: Zmod's IFS driver keeps the IFS socket.
+
+**Adapter or LaneTag Hub?** For one IFS and one VDS, the adapter is the simple
+answer: a few dollars, three wires, no firmware. [LaneTag
+Hub](https://github.com/DIEHARDave/lanetag-hub) is for running **two to four
+IFS units** as one 8–16 lane IFS. VDS support is planned in the hub, so a
+VDS can share it later, but the hub is not hardware-tested yet. Use the
+adapter unless you want more IFS units.
 
 ## How it works
 
