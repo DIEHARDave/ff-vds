@@ -327,6 +327,15 @@ Wiring, printer off:
    and 3 (GND); leave 4 (power GND) and 5 (5V) empty. Leave the socket's
    +24 V pin unconnected too (the VDS doesn't use it, and 24 V destroys the
    adapter).
+
+   To keep the VDS cable whole, make a short lead: a 4-pin Micro-Fit 3.0
+   housing that plugs into the VDS cable, with three wires to the adapter.
+   The Micro-Fit kit on the [gear page](https://projects.die-hard.net/gear)
+   has both halves (43020 and 43025) and the pins; crimping them takes a
+   Micro-Fit crimp tool. Crimp only three positions: the ones that meet the
+   VDS cable's GND and two data wires. Leave the +24 V position empty. The
+   positions mirror when two halves mate, so go by which wire each one
+   meets, not by a drawing of the socket.
 2. Plug the adapter into a USB port of the printer and the IFS back into its
    socket.
 3. Coming from the IFS-socket setup? Delete the `serial: /dev/ttyS4` and
