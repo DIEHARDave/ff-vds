@@ -180,7 +180,7 @@ class UsbSerialPort(object):
             handle.open()
         except usbfs.UsbError as exc:
             if "ermission" in str(exc):
-                raise SerialError("%s: no access to %s (Kiln OS: ENABLE_PLUGIN NAME=ff_nfc ROOT=1)"
+                raise SerialError("%s: no access to %s (Kiln OS: only its stock fallback kernel needs this route)"
                                   % (self.path, device.node))
             raise SerialError("%s: %s" % (self.path, exc))
         self.handle = handle

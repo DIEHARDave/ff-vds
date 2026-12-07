@@ -207,13 +207,64 @@ def detect_model(git_config=ZMOD_GIT_CONFIG, markers=C5_MARKERS,
 def own_kernel(cmdline='/proc/cmdline'):
     """True on Kiln OS's own kernel (ad5x.kernel=own): it has the USB serial
     drivers, and /dev/ttyUSB* / ttyACM* belong to group dialout, which
-    klipper is in. False on the stock kernel Kiln falls back to (no
-    drivers: usbfs and the root part's USB watcher) and everywhere else."""
+    klipper is in. False on the stock kernel Kiln falls back to only when
+    its own kernel failed to start (no drivers) and everywhere else."""
     try:
         with open(cmdline) as f:
             return 'ad5x.kernel=own' in f.read().split()
     except (IOError, OSError):
         return False
+
+
+KILN_CONFIG = '/home/klipper/printer_data/config'
+SCREEN_ID = 'ff-vds'
+
+
+def link_kiln_screen(plugin_dir, config_dir=KILN_CONFIG):
+    """Kiln OS: links config/helixscreen/plugins/ff-vds (the VDS Dryer
+    screen plugin) to the plugin's helixscreen/ff-vds through config/plugins,
+    Kiln's link to /data/ad5x/plugins, so it stays inside Moonraker's config
+    root. Run as klipper at each Klipper start; does nothing without
+    HelixScreen or when the link is already right. A message when it
+    changed something or failed, else None."""
+    screen = os.path.join(config_dir, 'helixscreen')
+    if not os.path.isdir(screen):
+        return None
+    source = os.path.join('..', '..', 'plugins',
+                          os.path.basename(plugin_dir.rstrip('/')),
+                          'helixscreen', SCREEN_ID)
+    plugins = os.path.join(screen, 'plugins')
+    target = os.path.join(plugins, SCREEN_ID)
+    try:
+        if os.path.islink(target) and os.readlink(target) == source:
+            return None
+        if not os.path.isfile(os.path.join(plugin_dir, 'helixscreen',
+                                           SCREEN_ID, 'manifest.json')):
+            return "no helixscreen/%s/manifest.json in %s" % (SCREEN_ID,
+                                                             plugin_dir)
+        if not os.path.islink(os.path.join(config_dir, 'plugins')):
+            return ("%s/plugins is not Kiln's link to /data/ad5x/plugins"
+                    % (config_dir,))
+        if not os.path.isdir(plugins):
+            os.mkdir(plugins)
+        note = ""
+        if os.path.islink(target):
+            os.remove(target)
+        elif os.path.exists(target):
+            # A copy put there by hand: kept next to the plugins folder,
+            # not in it (the screen would see a second plugin).
+            backup = os.path.join(screen, '%s-plugin-backup-%s' % (
+                SCREEN_ID, time.strftime('%Y%m%d-%H%M%S')))
+            os.rename(target, backup)
+            note = " (the copy that was there is now %s)" % (backup,)
+        os.symlink(source, target)
+        if not os.path.isfile(os.path.join(target, 'manifest.json')):
+            os.remove(target)
+            return "the link %s -> %s does not resolve" % (target, source)
+        return ("linked %s -> %s%s. Turn it on in HelixScreen: Settings > "
+                "Plugins > VDS Dryer" % (target, source, note))
+    except OSError as e:
+        return "can't link the screen plugin: %s" % (e,)
 
 
 def by_id_names(by_id='/dev/serial/by-id'):
@@ -407,8 +458,8 @@ class VDS:
                 setup_error = (
                     "set 'serial:' in [ff_vds]: a /dev/serial/by-id path "
                     "or /dev/ttyUSB0 with a USB serial driver (Zmod, Kiln "
-                    "OS), usb:<vid>:<pid> such as usb:1a86:7523 without one "
-                    "(Kiln OS on the stock kernel). VDS_PORTS PROBE=1 finds "
+                    "OS), usb:<vid>:<pid> such as usb:1a86:7523 without one. "
+                    "VDS_PORTS PROBE=1 finds "
                     "it, VDS_SET_PORT "
                     "saves it. Only the Creator 5 has a known VDS socket.")
         self.port = port
@@ -915,9 +966,10 @@ class VDS:
                 lines.append("Kiln OS: use the /dev/... name (usb:... names "
                              "are only for the stock kernel)")
             else:
-                lines.append("Kiln OS on the stock kernel: use the usb:... "
-                             "name, or usb:<vid>:<pid> (needs ENABLE_PLUGIN "
-                             "NAME=ff-vds ROOT=1)")
+                lines.append("Kiln OS is running its stock fallback kernel, "
+                             "which has no USB serial drivers: a USB adapter "
+                             "works again once Kiln's own kernel is back (see "
+                             "the kernel warning in Fluidd)")
         if probe:
             if self.probing:
                 raise gcmd.error("VDS_PORTS: a probe is already running")

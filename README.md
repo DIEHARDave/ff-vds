@@ -40,9 +40,10 @@ HelixScreen and macros. It can also start and stop drying from G-code.
 
 Kiln OS's own kernel has the USB serial drivers (CH340/CH341, CP210x, FTDI,
 PL2303, CDC-ACM), and Klipper may open `/dev/ttyUSB*` and `/dev/ttyACM*`
-there. Only a printer that fell back to the stock AD5X kernel has no
-drivers: there ff-vds talks to CH340/CH341, CP210x and CDC-ACM adapters
-itself, over usbfs (`usb:...` names), with the help of the root part.
+there, so the plugin needs no root part. Kiln falls back to the stock
+AD5X kernel only when its own kernel failed to start; that kernel has no
+USB serial drivers, so a USB adapter waits until Kiln's own kernel is back
+(`VDS_PORTS` says so).
 
 ## Install on Zmod
 
@@ -74,23 +75,26 @@ cd /data/ad5x/plugins
 git clone https://github.com/DIEHARDave/ff-vds.git
 ```
 
-Then in the console: `ENABLE_PLUGIN NAME=ff-vds ROOT=1`. Kiln asks for
-`ROOT=1` because the plugin has a root part: it links the VDS Dryer screen
-plugin, and on the stock AD5X kernel it starts a small USB watcher that gives
-Klipper the adapter's USB device. Kiln's own kernel needs no watcher. Plug
-the adapter in and run `VDS_PORTS PROBE=1`. Save the port it finds with
-`VDS_SET_PORT`, or put it in your own config (`local.cfg`), and RESTART:
+Then in the console: `ENABLE_PLUGIN NAME=ff-vds`. Kiln enables it and
+restarts Klipper, which also links the VDS Dryer screen plugin where
+HelixScreen is installed. Plug the adapter in and run `VDS_PORTS PROBE=1`.
+Save the port it finds with `VDS_SET_PORT`, or put it in your own config
+(`local.cfg`), and RESTART:
 
 ```ini
 [ff_vds]
 serial: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0   # the name VDS_PORTS lists
 ```
 
-On the stock kernel, VDS_PORTS lists `usb:...` names instead (such as
-`usb:1a86:7523`).
-
 Updates come through Software Updates in Mainsail/Fluidd (`ff-vds`).
-To remove it: `DISABLE_PLUGIN NAME=ff-vds`.
+To remove it: `DISABLE_PLUGIN NAME=ff-vds`. The screen plugin's link
+(`config/helixscreen/plugins/ff-vds`) stays; delete it after
+`REMOVE_PLUGIN`.
+
+v0.2.1 and older had a root part (`ENABLE_PLUGIN NAME=ff-vds ROOT=1`). If
+you enabled it that way, `DISABLE_PLUGIN NAME=ff-vds`, then
+`ENABLE_PLUGIN NAME=ff-vds` removes root's copy (Kiln runs its
+`uninstall.sh`). Leaving it does no harm.
 
 ## Install on other Klipper printers
 
@@ -224,7 +228,8 @@ Each chamber:
 ## HelixScreen: VDS Dryer
 
 Where HelixScreen is installed, the installers (Zmod `install.sh`,
-`klipper/install.sh`, and Kiln's root part with `ROOT=1`) also link the
+`klipper/install.sh`, and on Kiln OS the plugin itself at each Klipper
+start) also link the
 **VDS Dryer** screen plugin from `helixscreen/ff-vds` into
 `config/helixscreen/plugins`. It updates with ff-vds. Turn it on in
 HelixScreen: Settings > Plugins > VDS Dryer (it asks for the G-code
@@ -249,8 +254,7 @@ permission), then add the VDS Dryer tile to the home screen.
   a Klipper restart (not during a print).
 
 Every button runs a `VDS_*` command from [Commands](#commands). Installed
-HelixScreen after ff-vds? Run the installer again (Kiln:
-`ENABLE_PLUGIN NAME=ff-vds ROOT=1`).
+HelixScreen after ff-vds? Run the installer again (Kiln: `RESTART`).
 
 ## Testing
 
@@ -393,7 +397,7 @@ No dependencies beyond the Python standard library (Zmod: 3.8, Kiln OS:
 3.14). `python/ffvds/transport/` is vendored from
 [lanetag-nfc](https://github.com/DIEHARDave/lanetag-klipper); keep the two in
 sync. Kiln OS layout: `plugin.json`, `plugin.cfg`, `moonraker.conf`,
-`extras/ff_vds.py`, `root/`. Zmod layout: `ff-vds.cfg`, `ff_vds.py`,
+`extras/ff_vds.py`. Zmod layout: `ff-vds.cfg`, `ff_vds.py`,
 `install.sh`, `uninstall.sh`. Other Klipper printers: `klipper/` (entry
 point, installer, Moonraker entry). All three load the same `python/ffvds`
 package.
