@@ -210,6 +210,70 @@ def list_ports():
         out.append(("usb:", "USB ports not readable (%s)" % (e,)))
     return out
 
+def open_device_paths(proc='/proc'):
+    """Real paths of every device some process (this one too) has open, for
+    the processes we may read. Klipper's own MCU links are in /proc/self."""
+    found = set()
+    try:
+        pids = [d for d in os.listdir(proc) if d.isdigit()]
+    except OSError:
+        return found
+    for pid in pids:
+        fd_dir = os.path.join(proc, pid, 'fd')
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue        # gone, or another user's process
+        for fd in fds:
+            try:
+                target = os.readlink(os.path.join(fd_dir, fd))
+            except OSError:
+                continue
+            if target.startswith('/dev/'):
+                found.add(os.path.realpath(target))
+    return found
+
+def read_line(port, timeout):
+    """One reply line from a transport port (bytes without the line end),
+    b'' on timeout."""
+    deadline = time.monotonic() + timeout
+    buf = bytearray()
+    while b'\n' not in buf:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        buf += port.read(256, remaining)
+    line = bytes(buf).split(b'\n', 1)[0]
+    return line.rstrip(b'\r')
+
+def probe_port(path, baud=115200, timeout=MIN_TIMEOUT):
+    """Send M16 once to a port nothing else uses. Returns the firmware
+    version if a VDS answered, else None. Raises SerialError/OSError when
+    the port can't be opened."""
+    port = usb_serial.make_port(path, baud)
+    port.open()
+    try:
+        port.flush_input()
+        port.write(b"M16\n", timeout)
+        line = read_line(port, timeout).decode('ascii', 'replace').strip()
+    finally:
+        # The transport opens ttys exclusively (TIOCEXCL). Clear that first:
+        # it outlives our close while any other fd is open on the port.
+        fd = getattr(port, 'fd', None)
+        if fd is not None:
+            try:
+                import fcntl, termios
+                fcntl.ioctl(fd, termios.TIOCNXCL)
+            except Exception:
+                pass
+        try:
+            port.close()
+        except Exception:
+            pass
+    if 'M16 ok.' not in line:
+        return None
+    return parse_version(line) or line
+
 def stock_screen_running(proc='/proc'):
     """True if Flashforge's stock screen program is running. It opens the
     VDS port itself, and two programs on one UART corrupt each other."""
@@ -291,6 +355,7 @@ class VDS:
                                                     False)
         self.start_delay = 0.
         self.last_status_line = None
+        self.probing = False
         self.baud = config.getint('baud', 115200)
         self.poll_interval = config.getfloat('poll_interval', 2., minval=0.1)
         self.timeout = config.getfloat('timeout', MIN_TIMEOUT,
@@ -445,15 +510,7 @@ class VDS:
 
     def _readline(self, timeout):
         """One reply line (bytes without the line end), b'' on timeout."""
-        deadline = time.monotonic() + timeout
-        buf = bytearray()
-        while b'\n' not in buf:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            buf += self.ser.read(256, remaining)
-        line = bytes(buf).split(b'\n', 1)[0]
-        return line.rstrip(b'\r')
+        return read_line(self.ser, timeout)
 
     def _close(self):
         if self.ser is not None:
@@ -748,14 +805,75 @@ class VDS:
                     name.upper(), ch['state'], ch['raw']))
         gcmd.respond_info("\n".join(lines))
 
-    cmd_VDS_PORTS_help = "List serial ports a VDS adapter could be on"
+    cmd_VDS_PORTS_help = ("List serial ports a VDS adapter could be on; "
+                          "PROBE=1 asks each free one for a VDS")
     def cmd_VDS_PORTS(self, gcmd):
+        probe = gcmd.get_int('PROBE', 0, minval=0, maxval=1)
         ports = list_ports()
         lines = ["VDS_PORTS (current: %s)" % (self.port,)]
         lines += ["%s  %s" % p for p in ports] or ["no USB serial ports found"]
         if self.platform == 'kiln':
             lines.append("Kiln OS: use the usb:... name, or usb:<vid>:<pid>")
+        if probe:
+            if self.probing:
+                raise gcmd.error("VDS_PORTS: a probe is already running")
+            lines.append("Probing the free ports for a VDS (M16, about %ds "
+                         "each)..." % (int(self.timeout),))
+        elif ports:
+            lines.append("VDS_PORTS PROBE=1 finds which one is the VDS")
         gcmd.respond_info("\n".join(lines))
+        if probe:
+            self.probing = True
+            threading.Thread(target=self._probe_ports,
+                             args=([p for p, _ in ports],),
+                             name="ff_vds_probe", daemon=True).start()
+
+    def _probe_ports(self, paths):
+        """Background thread: ask each port nobody has open for a VDS. A
+        port some program (Klipper's MCUs included) has open is skipped, so
+        the probe never writes into another device's link."""
+        lines = ["VDS_PORTS probe:"]
+        found = []
+        try:
+            busy = open_device_paths()
+            mine = self.port if self.ser is not None else None
+            for path in paths:
+                if path == 'usb:':
+                    continue
+                if path == mine:
+                    lines.append("%s  in use by ff-vds (%s)" % (
+                        path, "VDS connected" if self.status['connected']
+                        else "no reply"))
+                    continue
+                if path.startswith('/') and os.path.realpath(path) in busy:
+                    lines.append("%s  skipped: another program has it open"
+                                 % (path,))
+                    continue
+                try:
+                    ver = probe_port(path, self.baud, self.timeout)
+                except (SerialError, OSError) as e:
+                    lines.append("%s  skipped: %s" % (path, e))
+                    continue
+                if ver:
+                    found.append(path)
+                    lines.append("%s  VDS found, firmware %s" % (path, ver))
+                else:
+                    lines.append("%s  no VDS reply" % (path,))
+            if found:
+                lines.append("Set it in [ff_vds]: serial: %s" % (found[0],))
+            elif not any(l.endswith("(VDS connected)") for l in lines):
+                lines.append("No VDS answered. Check the adapter wiring "
+                             "(swap A and B) and that the VDS is on")
+        except Exception as e:
+            LOG.exception("ff_vds: probe failed")
+            lines.append("probe failed: %s" % (e,))
+        finally:
+            text = "\n".join(lines)
+            LOG.info("ff_vds: %s", text.replace("\n", " | "))
+            def done(eventtime):
+                self.probing = False
+                self.gcode.respond_info(text)
+            self.reactor.register_async_callback(done)
 
     def get_status(self, eventtime):
         return dict(self.status)

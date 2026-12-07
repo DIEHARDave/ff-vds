@@ -127,7 +127,7 @@ section.
 |---|---|
 | `VDS_STATUS` | Shows both chambers, faults and the firmware version |
 | `VDS_REPORT` | Prints everything ff-vds knows, including the raw status line. Paste it into a test report |
-| `VDS_PORTS` | Lists USB serial ports an adapter could be on |
+| `VDS_PORTS [PROBE=1]` | Lists USB serial ports an adapter could be on. `PROBE=1` also asks each free port for a VDS (one `M16`, about 2 s per port) and names the one that answers. Ports another program has open, such as Klipper's MCUs, are skipped |
 | `VDS_DRY CHAMBER=A\|B\|BOTH TEMP=55 MINUTES=480` | Starts drying. `TEMP` 45–85 °C, `MINUTES` 60–2880 |
 | `VDS_STOP CHAMBER=A\|B\|BOTH` | Stops drying |
 | `VDS_PAUSE CHAMBER=A\|B\|BOTH` | Pauses drying: the heater and the timer stop. There is no resume: `VDS_DRY` starts the timer over, `VDS_STOP` ends it |
@@ -312,14 +312,19 @@ Wiring, printer off:
    and 3 (GND); leave 4 (power GND) and 5 (5V) empty. Leave the socket's
    +24 V pin unconnected too (the VDS doesn't use it, and 24 V destroys the
    adapter).
-2. Which data wire is A isn't confirmed yet. If `VDS_STATUS` reports no
-   reply, swap A and B. A swap does no harm.
-3. Plug the adapter into the printer, the IFS back into its socket, and run
-   `VDS_PORTS`.
+2. Plug the adapter into a USB port of the printer and the IFS back into its
+   socket.
+3. Coming from the IFS-socket setup? Delete the `serial: /dev/ttyS4` and
+   `take_over_ifs_port` lines, keep `[ff_vds]`, and reboot. ff-vds then
+   starts without a port and the IFS driver gets its socket back.
+4. Run `VDS_PORTS PROBE=1`. It names the port the VDS answers on. "No VDS
+   answered" with the adapter listed: swap A and B (which wire is A isn't
+   confirmed yet; a swap does no harm) and probe again.
+5. Set that port and reboot (Zmod) or RESTART (Kiln OS):
 
 ```ini
 [ff_vds]
-serial: /dev/ttyUSB0      # Zmod; Kiln OS: the usb:... name VDS_PORTS shows
+serial: /dev/ttyUSB0      # the port VDS_PORTS PROBE=1 found (Kiln OS: usb:...)
 ```
 
 No `take_over_ifs_port` here: Zmod's IFS driver keeps the IFS socket.

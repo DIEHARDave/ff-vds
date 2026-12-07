@@ -425,9 +425,57 @@ def test_entry_points():
     print("entry points OK")
 
 
+def _pty_port(with_vds):
+    """A pty whose far end is a fake VDS (or silent). Returns (path, master,
+    slave_fd). The slave stays open (closing it ends the master side)."""
+    master, slave = pty.openpty()
+    tty.setraw(master)
+    tty.setraw(slave)
+    if with_vds:
+        FakeVDS(master).start()
+    return os.ttyname(slave), master, slave
+
+
+def test_probe():
+    vds_path, _, s1 = _pty_port(True)
+    silent_path, _, s2 = _pty_port(False)
+    busy_path, _, s3 = _pty_port(False)
+    # This process has the slaves open, so they count as in use
+    assert os.path.realpath(busy_path) in vds.open_device_paths()
+    assert vds.probe_port(vds_path, timeout=0.5) == "V1.0.3"
+    assert vds.probe_port(silent_path, timeout=0.5) is None
+
+    printer = Stub.Printer()
+    obj = vds.VDS(Stub.Config(printer, {'serial': '/dev/ttyUSB9'}))
+    obj.timeout = 0.5
+    g = printer.gcode
+    orig = vds.list_ports, vds.open_device_paths
+    vds.open_device_paths = lambda: {os.path.realpath(busy_path)}
+    vds.list_ports = lambda: [(silent_path, "1a86:7523 USB Serial"),
+                              (vds_path, "1a86:7523 USB Serial"),
+                              (busy_path, "2e8a:0003 Klipper MCU")]
+    try:
+        g.cmds['VDS_PORTS'](Stub.GCmd(g, {'PROBE': '1'}))
+        assert 'Probing' in g.out[-1], g.out[-1]
+        assert wait_for(lambda: g.out[-1].startswith("VDS_PORTS probe:"))
+    finally:
+        vds.list_ports, vds.open_device_paths = orig
+    out = g.out[-1]
+    print(out)
+    assert "%s  VDS found, firmware V1.0.3" % vds_path in out
+    assert "%s  no VDS reply" % silent_path in out
+    assert "%s  skipped: another program has it open" % busy_path in out
+    assert "serial: %s" % vds_path in out
+    assert obj.probing is False
+    for fd in (s1, s2, s3):
+        os.close(fd)
+    print("probe OK")
+
+
 if __name__ == '__main__':
     test_helpers()
     test_detection()
     test_ifs_port()
     test_entry_points()
     test_end_to_end()
+    test_probe()
