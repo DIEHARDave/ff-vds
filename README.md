@@ -158,22 +158,59 @@ serial: auto              # auto = Creator 5 VDS socket; else /dev/ttyUSB0,
 #take_over_ifs_port: False # Zmod: stop zmod_ifs so a VDS can use /dev/ttyS4
 ```
 
-## Status
+## Status (for macros)
 
-`printer.ff_vds` in macros and Moonraker:
+You don't need this section to install or use ff-vds. It's for writing your
+own macros or dashboards.
 
-```text
-connected, bootloader, comm_fault, version, error, model, port, raw_status
-max_temp, max_minutes (VDS_DRY's limits from [ff_vds])
-config {A..J}
-chamber_a / chamber_b:
-  state ('idle' | 'drying' | 'dehumidifying'), drying, dehumidifying,
-  temperature, humidity, remaining_minutes, faults, fault_codes,
-  humidity_mode, total_drying_minutes, control_state, raw
+**In the temperature graph.** The two chamber temperatures show up in
+Mainsail and Fluidd as normal temperature sensors, `VDS_A` and `VDS_B`. There
+is nothing to set up. Humidity isn't a temperature, so it isn't in the graph.
+
+**In macros.** ff-vds keeps everything the dryer reports in Klipper under
+`printer.ff_vds`. For example:
+
+```ini
+[gcode_macro VDS_HUMIDITY]
+gcode:
+    {% set a = printer.ff_vds.chamber_a %}
+    {% if a %}
+        RESPOND MSG="Chamber A: {a.humidity}% RH, {a.temperature}C, drying: {a.drying}"
+    {% endif %}
 ```
 
-`temperature_sensor VDS_A` / `VDS_B` give the chamber temperatures as normal
-sensors. Humidity is only in `printer.ff_vds`.
+`chamber_a` is empty until the first reading after a start, hence the `if`.
+
+What's in `printer.ff_vds`:
+
+| Name | Meaning |
+|---|---|
+| `connected` | True while the VDS answers |
+| `version` | VDS firmware, for example `V1.0.3` |
+| `error` | Why it isn't connected, or empty |
+| `bootloader` | True if the VDS waits for a firmware update |
+| `comm_fault` | True if the VDS reports error E001 |
+| `port`, `model` | The serial port used and the printer model ff-vds detected |
+| `max_temp`, `max_minutes` | The limits `VDS_DRY` accepts here (from `[ff_vds]`) |
+| `config` | The settings stored on the VDS, as `VDS_CONFIG` shows them (keys `A`..`J`) |
+| `raw_status` | The last status line from the VDS, unparsed |
+| `chamber_a`, `chamber_b` | One chamber each, below |
+
+Each chamber:
+
+| Name | Meaning |
+|---|---|
+| `state` | `idle`, `drying` or `dehumidifying` |
+| `drying`, `dehumidifying` | True or False, the same as `state` |
+| `temperature` | °C |
+| `humidity` | % relative humidity |
+| `remaining_minutes` | Time left while drying |
+| `humidity_mode` | True when auto dehumidify is on |
+| `total_drying_minutes` | Drying time counted by the VDS; `VDS_CLEAR_COUNTERS` resets it |
+| `faults`, `fault_codes` | Lists, empty when all is well, for example `thermistor` / `E003` |
+| `control_state`, `raw` | Raw values for debugging |
+
+A paused chamber still reads `drying` for now (see PROTOCOL.md).
 
 ## HelixScreen: VDS Dryer
 
