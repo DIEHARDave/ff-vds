@@ -1,7 +1,7 @@
 {
   "id": "ff-vds",
   "name": "VDS Dryer",
-  "version": "0.1.0-dev",
+  "version": "0.1.0",
   "author": "DIEHARDave",
   "description": "The Flashforge VDS filament dryer on the printer screen: temperature, humidity and time left for both chambers, and drying with the VDS presets or your own temperature and time. Part of ff-vds, which installs it where HelixScreen is.",
   "helix_version": ">=1.1.0",
