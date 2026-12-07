@@ -223,6 +223,12 @@ Where HelixScreen is installed, the installers (Zmod `install.sh`,
 HelixScreen: Settings > Plugins > VDS Dryer (it asks for the G-code
 permission), then add the VDS Dryer tile to the home screen.
 
+![VDS Dryer tile on the HelixScreen home screen, both chambers drying](docs/images/helixscreen-home.png)
+
+![VDS Dryer page: a card per chamber with readings, time left and the drying buttons](docs/images/helixscreen-page.png)
+
+*An AD5X with Zmod, both chambers drying (screenshots from a tester).*
+
 - The tile shows both chambers: temperature, humidity, and time left while
   drying. Tap it for the page.
 - The page has a card per chamber: state, readings, time left, total drying

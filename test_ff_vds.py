@@ -243,6 +243,9 @@ def test_end_to_end():
 
     assert wait_for(lambda: obj.status['chamber_a'] is not None), obj.status
     assert wait_for(lambda: obj.status['version'] == 'V1.0.3'), obj.status
+    # The presets (M22) are read without VDS_CONFIG
+    assert wait_for(lambda: obj.status['config'] is not None), obj.status
+    assert obj.status['config']['E'] == 55
     assert obj.status['chamber_a']['humidity'] == 41
     assert temps and temps[-1] == 25.0
 

@@ -58,6 +58,8 @@ MIN_TIMEOUT = 2.
 # The port VDS_SET_PORT saves, next to printer.cfg. Used when [ff_vds] has
 # no serial: (or serial: auto) on a printer without a known VDS socket.
 PORT_FILE = 'ff-vds-port.txt'
+# Seconds between tries to read a still unknown version (M16) or config (M22)
+INFO_RETRY = 30.
 # Commands never sent through VDS_SEND
 BLOCKED_RAW = ('M17',)          # enters the VDS bootloader
 CONFIRM_RAW = ('M20',)          # factory reset
@@ -384,6 +386,7 @@ class VDS:
                                                     False)
         self.start_delay = 0.
         self.last_status_line = None
+        self.info_next = 0.
         self.probing = False
         self.probe_id = 0
         self.baud = config.getint('baud', 115200)
@@ -598,12 +601,33 @@ class VDS:
                 next_poll = time.time() + self.poll_interval
                 line = self._transact('M14')
                 self._handle_status(line)
+                if line:
+                    self._fetch_missing_info()
                 continue
             cmds, callback, quiet = item
             replies = [self._transact(c) for c in cmds]
             self.reactor.register_async_callback(
                 (lambda e, c=cmds, r=replies, cb=callback, q=quiet:
                  cb(c, r, q)))
+
+    def _fetch_missing_info(self):
+        """Worker thread: read the firmware version (M16) and the stored
+        config (M22, the presets) while either is still unknown. The M16 at
+        start can go unanswered (the VDS powering up, the IFS driver still
+        closing the port), and nothing else reads M22. At most every
+        INFO_RETRY seconds."""
+        now = time.time()
+        if now < self.info_next:
+            return
+        self.info_next = now + INFO_RETRY
+        if self.status.get('version') is None:
+            ver = parse_version(self._transact('M16'))
+            if ver is not None:
+                self._post_status(version=ver)
+        if self.status.get('config') is None:
+            cfg = parse_config(self._transact('M22'))
+            if cfg is not None:
+                self._post_status(config=cfg)
 
     def _enqueue(self, cmds, callback=None, quiet=False):
         if self.port is None:
