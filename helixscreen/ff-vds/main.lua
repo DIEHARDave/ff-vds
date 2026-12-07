@@ -155,13 +155,15 @@ local function show_chamber(c)
         S["tile_" .. c]:set(tile_line(c, nil))
         return
     end
-    -- Paused counts as running: Stop still applies and the time left is kept
+    -- Paused counts as running: Stop still applies. No time left while
+    -- paused: M14 keeps counting it down while the VDS screen holds it, and
+    -- nothing resumes a pause anyway.
     local running = ch.drying == true or ch.dehumidifying == true or ch.paused == true
     S[c .. "_state"]:set(state_text(ch))
     S[c .. "_temp"]:set(string.format("%d°C", num(ch.temperature, 0)))
     S[c .. "_hum"]:set(string.format("%d%%", num(ch.humidity, 0)))
     local left = num(ch.remaining_minutes, 0)
-    S[c .. "_has_left"]:set((running and left > 0) and 1 or 0)
+    S[c .. "_has_left"]:set((running and not ch.paused and left > 0) and 1 or 0)
     S[c .. "_left"]:set(hm(left))
     local total = num(ch.total_drying_minutes, 0)
     S[c .. "_total"]:set(total > 0 and ("Dried " .. hm(total) .. " in total") or "")

@@ -180,7 +180,7 @@ W.push({ chamber_a = chamber({ state = "paused", paused = true, remaining_minute
 check(#W.toasts == toasts, "no finish toast on pause")
 check(W.get("a_state") == "Paused" and W.get("a_running") == 1 and W.get("a_drying") == 0,
     "paused: Stop yes, Pause no")
-check(W.get("a_has_left") == 1 and W.get("a_left") == "1:38", "paused keeps time left")
+check(W.get("a_has_left") == 0, "paused: no time left shown")
 check(W.get("tile_a") == "A  54°C  27%  Paused", "tile paused: " .. W.get("tile_a"))
 W.handlers.a_stop()
 W.push({ chamber_a = chamber() })

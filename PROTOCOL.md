@@ -46,7 +46,7 @@ The internal command enum of the stock screen is in brackets.
 |---|---|---|---|
 | M10 [0] | `M10 C<ch> L<temp> S<min>` | Start drying. `temp` 45–85 °C, `min` 60–2880 (1–48 h). The stock UI sends the preset values for chamber A when `ch`=2 | `M10 ok.` |
 | M11 [2] | `M11 C<ch>` | Stop drying. The stock UI asks "Confirm to stop drying of Chamber A?" first and sends it once per chamber for "both" | `M11 ok.` |
-| M12 [1] | `M12 C<ch>` | Pause drying: heater and timer stop, M14 v0 = 3 (seen on V1.0.3). The next M10 starts the timer over; M11 stops. The stock UI sends it from the `HandyDrying` page, once per chamber | `M12 ok.` |
+| M12 [1] | `M12 C<ch>` | Pause drying: heater off, the VDS screen's timer stops (M14 v4 keeps counting down), M14 v0 = 3 (seen on V1.0.3). The next M10 starts the timer over; M11 stops. The stock UI sends it from the `HandyDrying` page, once per chamber | `M12 ok.` |
 | M13 [3] | `M13 C<ch> L<0\|1>` | Humidity mode off or on for one chamber. The setting persists. `L0` also stops a running chamber (wiki). Sent from `HumidityModeSettings` | `M13 ok.` |
 | M14 | `M14` | Status poll, see below | `M14 ok. ...` |
 | M15 [11] | `M15` | Clear both chambers' cumulative drying time (status field v6) (wiki) | `M15 ok.` |
@@ -183,7 +183,12 @@ Second run, target 70 °C for 120 minutes (the chamber reached 70 °C in about 2
 |---|---|---|
 | drying | `2 2 13 70 118 0 150 0 0 0 0` | |
 | `M12 C0`, at once | `3 2 12 70 118 0 150 0 0 0 0` | v0 = 3 |
-| one minute later | `3 2 14 54 117 0 150 0 0 0 0` | cooling to 54 °C: the heater is off; v4 barely moves |
+| one minute later | `3 2 14 54 117 0 150 0 0 0 0` | cooling to 54 °C: the heater is off |
+
+A third run, paused at 70 °C: `3 2 12 70 118`, one minute later `3 2 13 57 116`, two minutes
+later `3 2 14 55 115`. **v4 keeps counting down while paused** (about a minute per minute),
+although the time left on the VDS screen stays the same. ff-vds and the VDS Dryer screen show
+no time left while paused.
 
 The tester saw the heater and the timer stop on the VDS screen. A new `M10` restarted the
 timer (no resume). `M11` stopped the chamber and the VDS played a tune.

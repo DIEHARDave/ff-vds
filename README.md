@@ -208,7 +208,7 @@ Each chamber:
 | `drying`, `paused`, `dehumidifying` | True or False, the same as `state` |
 | `temperature` | °C |
 | `humidity` | % relative humidity |
-| `remaining_minutes` | Time left while drying or paused |
+| `remaining_minutes` | Time left while drying. While paused the VDS keeps counting it down (its own screen holds it); ignore it then |
 | `humidity_mode` | True when auto dehumidify is on |
 | `total_drying_minutes` | Drying time counted by the VDS; `VDS_CLEAR_COUNTERS` resets it |
 | `faults`, `fault_codes` | Lists, empty when all is well, for example `thermistor` / `E003` |

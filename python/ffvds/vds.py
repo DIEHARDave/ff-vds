@@ -717,7 +717,7 @@ class VDS:
                 name, ch['state'], ch['temperature'], ch['humidity']))
             if ch['humidity_mode']:
                 txt += ", humidity mode on"
-            if ch['drying'] or ch['paused']:
+            if ch['drying']:
                 txt += ", %d:%02d left" % (ch['remaining_minutes'] // 60,
                                            ch['remaining_minutes'] % 60)
             if ch['fault_codes']:
