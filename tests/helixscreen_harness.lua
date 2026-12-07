@@ -173,8 +173,15 @@ W.push({ chamber_a = chamber({ state = "drying", drying = true, remaining_minute
 W.handlers.a_pause()
 check(W.last_gcode() == "VDS_PAUSE CHAMBER=A", "pause A")
 toasts = #W.toasts
+W.push({ chamber_a = chamber({ state = "paused", paused = true, remaining_minutes = 98, temperature = 54 }) })
+check(#W.toasts == toasts, "no finish toast on pause")
+check(W.get("a_state") == "Paused" and W.get("a_running") == 1 and W.get("a_drying") == 0,
+    "paused: Stop yes, Pause no")
+check(W.get("a_has_left") == 1 and W.get("a_left") == "1:38", "paused keeps time left")
+check(W.get("tile_a") == "A  54°C  27%  Paused", "tile paused: " .. W.get("tile_a"))
+W.handlers.a_stop()
 W.push({ chamber_a = chamber() })
-check(#W.toasts == toasts, "no finish toast after Pause")
+check(#W.toasts == toasts, "no finish toast after Stop from paused")
 
 -- 5. Auto dehumidify off while running asks first
 W.push({ chamber_b = chamber({ state = "dehumidifying", dehumidifying = true, humidity_mode = true }) })

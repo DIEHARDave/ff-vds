@@ -130,7 +130,7 @@ section.
 | `VDS_PORTS` | Lists USB serial ports an adapter could be on |
 | `VDS_DRY CHAMBER=A\|B\|BOTH TEMP=55 MINUTES=480` | Starts drying. `TEMP` 45–85 °C, `MINUTES` 60–2880 |
 | `VDS_STOP CHAMBER=A\|B\|BOTH` | Stops drying |
-| `VDS_PAUSE CHAMBER=A\|B\|BOTH` | Pauses drying. The VDS keeps the target and the remaining time until the next `VDS_DRY` or `VDS_STOP` |
+| `VDS_PAUSE CHAMBER=A\|B\|BOTH` | Pauses drying: the heater and the timer stop. There is no resume: `VDS_DRY` starts the timer over, `VDS_STOP` ends it |
 | `VDS_AUTO_DEHUMIDIFY CHAMBER=A\|B\|BOTH ENABLE=0\|1` | Turns humidity mode on or off. `ENABLE=0` also stops a running chamber |
 | `VDS_VERSION` | Reads the VDS firmware version |
 | `VDS_CONFIG` | Reads the settings stored in the VDS (fields A..J) |
@@ -199,17 +199,15 @@ Each chamber:
 
 | Name | Meaning |
 |---|---|
-| `state` | `idle`, `drying` or `dehumidifying` |
-| `drying`, `dehumidifying` | True or False, the same as `state` |
+| `state` | `idle`, `drying`, `paused` or `dehumidifying` |
+| `drying`, `paused`, `dehumidifying` | True or False, the same as `state` |
 | `temperature` | °C |
 | `humidity` | % relative humidity |
-| `remaining_minutes` | Time left while drying |
+| `remaining_minutes` | Time left while drying or paused |
 | `humidity_mode` | True when auto dehumidify is on |
 | `total_drying_minutes` | Drying time counted by the VDS; `VDS_CLEAR_COUNTERS` resets it |
 | `faults`, `fault_codes` | Lists, empty when all is well, for example `thermistor` / `E003` |
 | `control_state`, `raw` | Raw values for debugging |
-
-A paused chamber still reads `drying` for now (see PROTOCOL.md).
 
 ## HelixScreen: VDS Dryer
 
@@ -246,8 +244,8 @@ On a Creator 5 with HelixScreen and a VDS plugged in:
 5. Open an issue with the reports and the `ff_vds:` lines from `klippy.log`
    (`grep ff_vds /usr/data/logs/printer.log | tail -50`).
 
-Worth a note if you spot it: whether `VDS_PAUSE` and `VDS_CLEAR_COUNTERS`
-do what [PROTOCOL.md](PROTOCOL.md) says, and whether `humidity_mode` and
+Worth a note if you spot it: whether `VDS_CLEAR_COUNTERS` does what
+[PROTOCOL.md](PROTOCOL.md) says, and whether `humidity_mode` and
 `total_drying_minutes` match the VDS screen. The VDS sends no error replies:
 a command with a missing or out-of-range argument just gets no reply.
 

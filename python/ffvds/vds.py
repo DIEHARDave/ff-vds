@@ -36,6 +36,9 @@ STOCK_SCREEN = 'firmwareExe'
 
 CHAMBER_IDS = {'A': 0, 'B': 1}
 STATE_NAMES = {2: 'drying', 1: 'dehumidifying'}
+# v0 while a timed dry is paused (M12): heater and timer stop, v1 stays 2
+# (seen on VDS firmware V1.0.3)
+CONTROL_PAUSED = 3
 # Status fields v7..v10 (VDS firmware V1.0.1)
 FAULT_NAMES = ('humidity_sensor', 'thermistor', 'over_temperature', 'fan')
 # Error codes the stock screen shows for each fault (E002..E009)
@@ -127,12 +130,14 @@ def parse_status(line):
     return out
 
 def chamber_from_values(name, vals):
-    state = STATE_NAMES.get(vals[1], 'idle')
+    paused = vals[1] == 2 and vals[0] == CONTROL_PAUSED
+    state = 'paused' if paused else STATE_NAMES.get(vals[1], 'idle')
     faults = [FAULT_NAMES[i] for i in range(4) if vals[7 + i]]
     codes = [FAULT_CODES[name][i] for i in range(4) if vals[7 + i]]
     return {
         'state': state,
-        'drying': vals[1] == 2,
+        'drying': vals[1] == 2 and not paused,
+        'paused': paused,
         'dehumidifying': vals[1] == 1,
         'humidity': vals[2],
         'temperature': vals[3],
@@ -616,7 +621,7 @@ class VDS:
                 name, ch['state'], ch['temperature'], ch['humidity']))
             if ch['humidity_mode']:
                 txt += ", humidity mode on"
-            if ch['drying']:
+            if ch['drying'] or ch['paused']:
                 txt += ", %d:%02d left" % (ch['remaining_minutes'] // 60,
                                            ch['remaining_minutes'] % 60)
             if ch['fault_codes']:
@@ -643,8 +648,8 @@ class VDS:
         ids, name = self._get_chambers(gcmd)
         self._enqueue([build_stop(i) for i in ids])
 
-    cmd_VDS_PAUSE_help = ("Pause drying (keeps target and time until the "
-                          "next VDS_DRY or VDS_STOP): VDS_PAUSE "
+    cmd_VDS_PAUSE_help = ("Pause drying (heater and timer stop; VDS_DRY "
+                          "starts over, VDS_STOP ends it): VDS_PAUSE "
                           "CHAMBER=A|B|BOTH")
     def cmd_VDS_PAUSE(self, gcmd):
         ids, name = self._get_chambers(gcmd)

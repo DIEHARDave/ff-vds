@@ -39,6 +39,13 @@ def test_helpers():
     assert b['faults'] == ['humidity_sensor']
     assert b['state'] == 'dehumidifying' and b['fault_codes'] == ['E006']
     assert st['comm_fault'] is False
+    assert a['paused'] is False and a['drying'] is True
+    # Paused (M12): v0 = 3, v1 stays 2 (tester, VDS firmware V1.0.3)
+    st = vds.parse_status(
+        "M14 ok. 0 A:3 2 12 70 118 0 150 0 0 0 0 B:0 0 29 22 0 0 50 0 0 0 0")
+    a = vds.chamber_from_values('A', st['chambers']['A'])
+    assert a['state'] == 'paused' and a['paused'] is True
+    assert a['drying'] is False and a['remaining_minutes'] == 118
     assert vds.parse_status("M14 ok. 1 " + STATUS_IDLE[9:])['comm_fault']
     assert vds.parse_status("M14 ok.Boot") == {'bootloader': True}
     # incomplete chamber B -> dropped like the stock firmware does

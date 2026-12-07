@@ -46,7 +46,7 @@ The internal command enum of the stock screen is in brackets.
 |---|---|---|---|
 | M10 [0] | `M10 C<ch> L<temp> S<min>` | Start drying. `temp` 45–85 °C, `min` 60–2880 (1–48 h). The stock UI sends the preset values for chamber A when `ch`=2 | `M10 ok.` |
 | M11 [2] | `M11 C<ch>` | Stop drying. The stock UI asks "Confirm to stop drying of Chamber A?" first and sends it once per chamber for "both" | `M11 ok.` |
-| M12 [1] | `M12 C<ch>` | Pause drying (wiki). The VDS keeps the live target and the remaining time until the next M10 or M11. The stock UI sends it from the `HandyDrying` page, once per chamber | `M12 ok.` |
+| M12 [1] | `M12 C<ch>` | Pause drying: heater and timer stop, M14 v0 = 3 (seen on V1.0.3). The next M10 starts the timer over; M11 stops. The stock UI sends it from the `HandyDrying` page, once per chamber | `M12 ok.` |
 | M13 [3] | `M13 C<ch> L<0\|1>` | Humidity mode off or on for one chamber. The setting persists. `L0` also stops a running chamber (wiki). Sent from `HumidityModeSettings` | `M13 ok.` |
 | M14 | `M14` | Status poll, see below | `M14 ok. ...` |
 | M15 [11] | `M15` | Clear both chambers' cumulative drying time (status field v6) (wiki) | `M15 ok.` |
@@ -177,17 +177,28 @@ VDS firmware `V1.0.3_2026.9.28_Alpha` in an AD5X IFS socket (`/dev/ttyS4`), ff-v
 `M13 C1 L1` set chamber B's v5 to 1 and `L0` back to 0. With humidity mode on, chamber B
 (29 %, limit A/B = 50/30 %) did not start: it was under its limit.
 
+Second run, target 70 °C for 120 minutes (the chamber reached 70 °C in about 2 minutes):
+
+| Step | Chamber A | Notes |
+|---|---|---|
+| drying | `2 2 13 70 118 0 150 0 0 0 0` | |
+| `M12 C0`, at once | `3 2 12 70 118 0 150 0 0 0 0` | v0 = 3 |
+| one minute later | `3 2 14 54 117 0 150 0 0 0 0` | cooling to 54 °C: the heater is off; v4 barely moves |
+
+The tester saw the heater and the timer stop on the VDS screen. A new `M10` restarted the
+timer (no resume). `M11` stopped the chamber and the VDS played a tune.
+
 Confirmed: v2 humidity, v3 temperature, v4 minutes left, v5 humidity mode, `M11` stops.
-Not settled: whether v0 = 3 means *paused* or a drying phase such as *at temperature*
-(the chamber was at 45 °C when it read 3); whether v4 runs on while paused.
+**v0 = 3 with v1 = 2 means paused** (it read 3 at 54 °C, far below the 70 °C target).
+ff-vds reports that as `state: paused`.
 
 ## Open questions (need a capture from a real VDS)
 
 1. Everything above, on real hardware: both sources are static analysis.
 2. What `M15 C<a> S<b>` does, if the VDS accepts it at all.
 3. What the M21 C and D flags do inside the VDS.
-4. A paused chamber (M12) keeps v1 = 2 and reads v0 = 3 (once, see above). Still open: is v0 = 3
-   "paused" or "at temperature", does v4 count down while paused, and what resumes it.
+4. Settled (see above): a paused chamber reads v0 = 3, v1 = 2; M10 starts it over. Still open:
+   v0 for a humidity-mode run, and whether any command resumes a pause.
 5. The VDS socket pinout and logic level. Neither source covers it. This must be known before
    anyone wires a USB-serial adapter to a VDS on an AD5X.
 

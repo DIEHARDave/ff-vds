@@ -111,8 +111,8 @@ def page():
     for c in ("a", "b"):
         out += ["  " + line for line in chamber(c)]
     out.append("      </lv_obj>")
-    out.append('      <lv_label width="100%" text="Pause keeps the target and the time left until the next start or '
-               'Stop. Auto dehumidify dries a chamber by itself when its humidity passes the limit set on the VDS." '
+    out.append('      <lv_label width="100%" text="Pause stops the heater and the timer. The VDS has no resume: a preset or '
+               'Custom starts the timer over. Auto dehumidify dries a chamber by itself when its humidity passes the limit set on the VDS." '
                'long_mode="wrap" style_text_font="#font_xs" style_text_color="#text_muted"/>')
     out.append("    </lv_obj>")
     out.append("  </view>")

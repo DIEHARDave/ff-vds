@@ -104,6 +104,7 @@ end
 -- Showing the status -----------------------------------------------------------------
 
 local function state_text(ch)
+    if ch.paused then return "Paused" end
     if ch.drying then return "Drying" end
     if ch.dehumidifying then return "Dehumidifying" end
     return "Idle"
@@ -126,7 +127,9 @@ local function tile_line(c, ch)
     if not ch then return name .. "  -" end
     local line = string.format("%s  %d°C  %d%%", name, num(ch.temperature, 0), num(ch.humidity, 0))
     if #fault_text(ch) > 0 then return line .. "  Fault" end
-    if ch.drying then
+    if ch.paused then
+        return line .. "  Paused"
+    elseif ch.drying then
         return line .. "  " .. hm(ch.remaining_minutes) .. " left"
     elseif ch.dehumidifying then
         return line .. "  Dehumidifying"
@@ -148,7 +151,8 @@ local function show_chamber(c)
         S["tile_" .. c]:set(tile_line(c, nil))
         return
     end
-    local running = ch.drying == true or ch.dehumidifying == true
+    -- Paused counts as running: Stop still applies and the time left is kept
+    local running = ch.drying == true or ch.dehumidifying == true or ch.paused == true
     S[c .. "_state"]:set(state_text(ch))
     S[c .. "_temp"]:set(string.format("%d°C", num(ch.temperature, 0)))
     S[c .. "_hum"]:set(string.format("%d%%", num(ch.humidity, 0)))
@@ -263,12 +267,11 @@ local function stop(c)
     if not gcode("VDS_STOP CHAMBER=" .. c:upper()) then user_stopped[c] = nil end
 end
 
+-- The VDS has no resume: VDS_DRY starts the timer over, VDS_STOP ends it.
 local function pause(c)
-    user_stopped[c] = true
     if gcode("VDS_PAUSE CHAMBER=" .. c:upper()) then
-        helix.ui.toast("Chamber " .. c:upper() .. " paused. Start it again with a preset or Custom", "info")
-    else
-        user_stopped[c] = nil
+        helix.ui.toast("Chamber " .. c:upper() .. " paused: heater and timer stopped. A preset or Custom starts it over",
+            "info")
     end
 end
 
@@ -283,7 +286,7 @@ local function toggle_auto(c)
         user_stopped[c] = true
         if not gcode("VDS_AUTO_DEHUMIDIFY CHAMBER=" .. c:upper() .. " ENABLE=0") then user_stopped[c] = nil end
     end
-    if ch.drying or ch.dehumidifying then
+    if ch.drying or ch.dehumidifying or ch.paused then
         helix.ui.confirm("Turn auto dehumidify off?",
             "This also stops chamber " .. c:upper() .. ", which is running now.",
             { severity = "warning", confirm_text = "Turn off", on_confirm = off })
