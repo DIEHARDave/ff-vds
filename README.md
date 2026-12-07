@@ -164,6 +164,7 @@ serial: auto              # auto = Creator 5 VDS socket; else /dev/ttyUSB0,
 
 ```text
 connected, bootloader, comm_fault, version, error, model, port, raw_status
+max_temp, max_minutes (VDS_DRY's limits from [ff_vds])
 config {A..J}
 chamber_a / chamber_b:
   state ('idle' | 'drying' | 'dehumidifying'), drying, dehumidifying,
@@ -173,6 +174,27 @@ chamber_a / chamber_b:
 
 `temperature_sensor VDS_A` / `VDS_B` give the chamber temperatures as normal
 sensors. Humidity is only in `printer.ff_vds`.
+
+## HelixScreen: VDS Dryer
+
+Where HelixScreen is installed, the installers (Zmod `install.sh`,
+`klipper/install.sh`, and Kiln's root part with `ROOT=1`) also link the
+**VDS Dryer** screen plugin from `helixscreen/ff-vds` into
+`config/helixscreen/plugins`. It updates with ff-vds. Turn it on in
+HelixScreen: Settings > Plugins > VDS Dryer (it asks for the G-code
+permission), then add the VDS Dryer tile to the home screen.
+
+- The tile shows both chambers: temperature, humidity, and time left while
+  drying. Tap it for the page.
+- The page has a card per chamber: state, readings, time left, total drying
+  time and faults, and buttons for the VDS's own PLA / PETG / ABS presets,
+  Custom (temperature and time on the keypad), Pause, Stop and auto
+  dehumidify on or off.
+- A toast says when a chamber finishes drying or stops with a fault.
+
+Every button runs a `VDS_*` command from [Commands](#commands). Installed
+HelixScreen after ff-vds? Run the installer again (Kiln:
+`ENABLE_PLUGIN NAME=ff-vds ROOT=1`).
 
 ## Testing
 
@@ -242,7 +264,9 @@ same design as the AD5X IFS. Details, including what is still a guess, are in
 ## Development
 
 ```sh
-python3 test_ff_vds.py    # Linux/WSL; runs against a fake VDS on a pty
+python3 test_ff_vds.py                # Linux/WSL; runs against a fake VDS on a pty
+lua tests/helixscreen_harness.lua     # the VDS Dryer screen plugin, fake HelixScreen API
+python3 helixscreen/make_ui.py        # rewrites the page XML after editing the script
 ```
 
 No dependencies beyond the Python standard library (Zmod: 3.8, Kiln OS:

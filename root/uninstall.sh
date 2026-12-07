@@ -4,4 +4,5 @@
 # script. Adapter nodes go back to root-only at their next replug or reboot.
 /bin/sh ./ff-vds-hook.sh stop
 echo "ff-vds: USB watcher stopped"
+/bin/sh ./helixscreen.sh --remove || true
 exit 0

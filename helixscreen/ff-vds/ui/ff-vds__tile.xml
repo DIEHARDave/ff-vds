@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<component>
+  <!-- Home tile: one line per chamber (temperature, humidity, time left or
+       state). A 1x1 tile drops the header. Tap opens the VDS Dryer page. -->
+  <view extends="lv_obj"
+        width="100%" height="100%" clickable="true" style_pad_all="#space_sm" style_pad_gap="#space_xxs"
+        flex_flow="column" scrollable="false">
+    <event_cb trigger="clicked" callback="plugin_event" user_data="ff-vds__open"/>
+    <lv_obj name="ff-vds__tile_header"
+            width="100%" height="content" flex_flow="row" style_pad_all="0" style_pad_gap="#space_xxs"
+            style_flex_cross_place="center" scrollable="false" clickable="false" style_bg_opa="0"
+            style_border_width="0">
+      <bind_flag_if_eq subject="ff-vds__compact" flag="hidden" ref_value="1"/>
+      <icon name="ff-vds__tile_icon" src="heat_wave" size="sm" variant="secondary"/>
+      <text_small name="ff-vds__tile_name" text="VDS Dryer" flex_grow="1"/>
+    </lv_obj>
+    <lv_label name="ff-vds__tile_a"
+              width="100%" bind_text="ff-vds__tile_a" long_mode="dots"
+              style_text_font="#font_small" style_text_color="#text"/>
+    <lv_label name="ff-vds__tile_b"
+              width="100%" bind_text="ff-vds__tile_b" long_mode="dots"
+              style_text_font="#font_small" style_text_color="#text"/>
+  </view>
+</component>

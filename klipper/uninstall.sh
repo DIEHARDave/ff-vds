@@ -30,6 +30,10 @@ if [ -f "$MOONRAKER_CONF" ] && grep -qx '\[include ff-vds\.conf\]' "$MOONRAKER_C
 fi
 rm -f "${CONFIG_DIR}/ff-vds.conf"
 
+msg "Removing the HelixScreen part"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+sh "${REPO_DIR}/helixscreen/link.sh" --remove "$CONFIG_DIR" || true
+
 msg "Restarting Moonraker and Klipper"
 sudo systemctl restart moonraker
 sudo systemctl restart klipper

@@ -14,3 +14,6 @@ chmod 755 $ROOTDIR/init.d/S51ff_vds.new
 mv $ROOTDIR/init.d/S51ff_vds.new $ROOTDIR/init.d/S51ff_vds
 $ROOTDIR/init.d/S51ff_vds start
 echo "ff-vds: USB watcher started; plug the adapter in (or replug it) and run VDS_PORTS"
+# The VDS Dryer screen plugin, where HelixScreen is installed
+/bin/sh ./helixscreen.sh \
+    || echo "ff-vds: the HelixScreen part was not linked (the printer part is installed)" >&2

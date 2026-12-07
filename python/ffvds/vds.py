@@ -307,6 +307,8 @@ class VDS:
             'chamber_a': None, 'chamber_b': None, 'config': None,
             'port': self.port, 'model': self.model, 'raw_status': None,
             'platform': platform,
+            # Limits of VDS_DRY here, for screens that build the command
+            'max_temp': self.max_temp, 'max_minutes': self.max_minutes,
         }
         heaters = self.printer.load_object(config, 'heaters')
         heaters.add_sensor_factory(
