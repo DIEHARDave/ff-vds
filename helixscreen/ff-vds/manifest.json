@@ -22,6 +22,7 @@
     }
   ],
   "settings": [
-    {"key": "open_now", "type": "action", "label": "Open the VDS Dryer", "callback": "ff-vds__open"}
+    {"key": "open_now", "type": "action", "label": "Open the VDS Dryer", "callback": "ff-vds__open"},
+    {"key": "find_vds", "type": "action", "label": "Find the VDS on a USB port (adapter) and save the port", "callback": "ff-vds__find"}
   ]
 }

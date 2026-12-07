@@ -55,6 +55,9 @@ MINUTES_MIN, MINUTES_MAX = 60, 48 * 60
 # The VDS gives no error replies, so a missing reply is the only sign of a
 # bad command. Wait at least this long.
 MIN_TIMEOUT = 2.
+# The port VDS_SET_PORT saves, next to printer.cfg. Used when [ff_vds] has
+# no serial: (or serial: auto) on a printer without a known VDS socket.
+PORT_FILE = 'ff-vds-port.txt'
 # Commands never sent through VDS_SEND
 BLOCKED_RAW = ('M17',)          # enters the VDS bootloader
 CONFIRM_RAW = ('M20',)          # factory reset
@@ -274,6 +277,25 @@ def probe_port(path, baud=115200, timeout=MIN_TIMEOUT):
         return None
     return parse_version(line) or line
 
+def valid_port_name(port):
+    return (isinstance(port, str) and (port.startswith('/dev/')
+                                       or port.startswith('usb:'))
+            and len(port) < 200 and not any(c.isspace() for c in port))
+
+def read_saved_port(path):
+    try:
+        with open(path) as f:
+            port = f.read().strip()
+    except (IOError, OSError):
+        return None
+    return port if valid_port_name(port) else None
+
+def write_saved_port(path, port):
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as f:
+        f.write(port + '\n')
+    os.replace(tmp, path)
+
 def stock_screen_running(proc='/proc'):
     """True if Flashforge's stock screen program is running. It opens the
     VDS port itself, and two programs on one UART corrupt each other."""
@@ -331,10 +353,17 @@ class VDS:
         self.platform = platform
         self.model = detect_model()
         port = config.get('serial', 'auto')
+        self.serial_explicit = port != 'auto'
+        self.port_file = self._port_file_path()
+        saved = read_saved_port(self.port_file) if self.port_file else None
+        self.port_saved = False
         setup_error = None
         if port == 'auto':
             if self.model == 'c5':
                 port = C5_PORT
+            elif saved:
+                port = saved
+                self.port_saved = True
             else:
                 # Not fatal: Klipper must still start when the plugin is
                 # enabled before the adapter is configured.
@@ -343,8 +372,8 @@ class VDS:
                     "set 'serial:' in [ff_vds]: /dev/ttyUSB0 (or a "
                     "/dev/serial/by-id path) with a USB serial driver, "
                     "usb:<vid>:<pid> such as usb:1a86:7523 without one "
-                    "(Kiln OS). VDS_PORTS lists them. Only the Creator 5 "
-                    "has a known VDS socket.")
+                    "(Kiln OS). VDS_PORTS PROBE=1 finds it, VDS_SET_PORT "
+                    "saves it. Only the Creator 5 has a known VDS socket.")
         self.port = port
         self.allow_stock_screen = config.getboolean('allow_stock_screen',
                                                     False)
@@ -356,6 +385,7 @@ class VDS:
         self.start_delay = 0.
         self.last_status_line = None
         self.probing = False
+        self.probe_id = 0
         self.baud = config.getint('baud', 115200)
         self.poll_interval = config.getfloat('poll_interval', 2., minval=0.1)
         self.timeout = config.getfloat('timeout', MIN_TIMEOUT,
@@ -379,6 +409,13 @@ class VDS:
             'platform': platform,
             # Limits of VDS_DRY here, for screens that build the command
             'max_temp': self.max_temp, 'max_minutes': self.max_minutes,
+            # True when the port came from VDS_SET_PORT's file
+            'port_saved': self.port_saved,
+            # Last VDS_PORTS PROBE=1: state 'idle' | 'running' | 'done',
+            # id (counts up per probe), found [{port, version}], lines
+            'probe': {'state': 'idle', 'id': 0, 'found': [], 'lines': []},
+            # A port VDS_SET_PORT saved that needs a RESTART to be used
+            'restart_needed': False,
         }
         heaters = self.printer.load_object(config, 'heaters')
         heaters.add_sensor_factory(
@@ -414,6 +451,8 @@ class VDS:
                             desc=self.cmd_VDS_REPORT_help)
         gc.register_command('VDS_PORTS', self.cmd_VDS_PORTS,
                             desc=self.cmd_VDS_PORTS_help)
+        gc.register_command('VDS_SET_PORT', self.cmd_VDS_SET_PORT,
+                            desc=self.cmd_VDS_SET_PORT_help)
 
     # ------------------------------------------------------------------
     # Worker thread (all serial I/O happens here)
@@ -824,6 +863,9 @@ class VDS:
         gcmd.respond_info("\n".join(lines))
         if probe:
             self.probing = True
+            self.probe_id += 1
+            self.status['probe'] = {'state': 'running', 'id': self.probe_id,
+                                    'found': [], 'lines': []}
             threading.Thread(target=self._probe_ports,
                              args=([p for p, _ in ports],),
                              name="ff_vds_probe", daemon=True).start()
@@ -855,12 +897,14 @@ class VDS:
                     lines.append("%s  skipped: %s" % (path, e))
                     continue
                 if ver:
-                    found.append(path)
+                    found.append({'port': path, 'version': ver})
                     lines.append("%s  VDS found, firmware %s" % (path, ver))
                 else:
                     lines.append("%s  no VDS reply" % (path,))
             if found:
-                lines.append("Set it in [ff_vds]: serial: %s" % (found[0],))
+                lines.append("Save it with VDS_SET_PORT PORT=%s and RESTART "
+                             "(or set serial: %s in [ff_vds])"
+                             % (found[0]['port'], found[0]['port']))
             elif not any(l.endswith("(VDS connected)") for l in lines):
                 lines.append("No VDS answered. Check the adapter wiring "
                              "(swap A and B) and that the VDS is on")
@@ -870,10 +914,58 @@ class VDS:
         finally:
             text = "\n".join(lines)
             LOG.info("ff_vds: %s", text.replace("\n", " | "))
+            result = {'state': 'done', 'id': self.probe_id, 'found': found,
+                      'lines': lines[1:]}
             def done(eventtime):
                 self.probing = False
+                self.status['probe'] = result
                 self.gcode.respond_info(text)
             self.reactor.register_async_callback(done)
+
+    cmd_VDS_SET_PORT_help = ("Save the VDS port for serial: auto "
+                             "(VDS_SET_PORT PORT=/dev/ttyUSB0, or PORT=NONE); "
+                             "used after RESTART")
+    def cmd_VDS_SET_PORT(self, gcmd):
+        port = gcmd.get('PORT').strip()
+        if self.serial_explicit:
+            raise gcmd.error(
+                "VDS_SET_PORT: [ff_vds] sets serial: %s, which wins over a "
+                "saved port. Delete the serial: line (and take_over_ifs_port"
+                ") first, then RESTART" % (self.port,))
+        if self.model == 'c5':
+            raise gcmd.error("VDS_SET_PORT: the Creator 5 uses its VDS "
+                             "socket (%s) with serial: auto" % (C5_PORT,))
+        if self.port_file is None:
+            raise gcmd.error("VDS_SET_PORT: can't tell where printer.cfg is")
+        if port.upper() == 'NONE':
+            try:
+                os.remove(self.port_file)
+            except OSError:
+                pass
+            self.status['restart_needed'] = self.port is not None
+            gcmd.respond_info("VDS: saved port removed; RESTART to apply")
+            return
+        if not valid_port_name(port):
+            raise gcmd.error("VDS_SET_PORT: PORT must be a /dev/... or "
+                             "usb:... name, as VDS_PORTS shows")
+        try:
+            write_saved_port(self.port_file, port)
+        except (IOError, OSError) as e:
+            raise gcmd.error("VDS_SET_PORT: can't write %s: %s"
+                             % (self.port_file, e))
+        self.status['restart_needed'] = port != self.port
+        gcmd.respond_info("VDS: port %s saved in %s. %s" % (
+            port, self.port_file, "RESTART to use it"
+            if port != self.port else "Already in use"))
+
+    def _port_file_path(self):
+        try:
+            cfg = self.printer.get_start_args().get('config_file')
+        except Exception:
+            return None
+        if not cfg:
+            return None
+        return os.path.join(os.path.dirname(os.path.abspath(cfg)), PORT_FILE)
 
     def get_status(self, eventtime):
         return dict(self.status)

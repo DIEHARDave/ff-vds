@@ -128,6 +128,7 @@ section.
 | `VDS_STATUS` | Shows both chambers, faults and the firmware version |
 | `VDS_REPORT` | Prints everything ff-vds knows, including the raw status line. Paste it into a test report |
 | `VDS_PORTS [PROBE=1]` | Lists USB serial ports an adapter could be on. `PROBE=1` also asks each free port for a VDS (one `M16`, about 2 s per port) and names the one that answers. Ports another program has open, such as Klipper's MCUs, are skipped |
+| `VDS_SET_PORT PORT=/dev/ttyUSB0` | Saves the port for `serial: auto` in `ff-vds-port.txt` next to `printer.cfg`; used after a Klipper `RESTART`. `PORT=NONE` removes it. Refused while `[ff_vds]` sets `serial:` itself, which always wins |
 | `VDS_DRY CHAMBER=A\|B\|BOTH TEMP=55 MINUTES=480` | Starts drying. `TEMP` 45–85 °C, `MINUTES` 60–2880 |
 | `VDS_STOP CHAMBER=A\|B\|BOTH` | Stops drying |
 | `VDS_PAUSE CHAMBER=A\|B\|BOTH` | Pauses drying: the heater and the timer stop. There is no resume: `VDS_DRY` starts the timer over, `VDS_STOP` ends it |
@@ -145,7 +146,8 @@ Set them in `mod_data/user.cfg` (Zmod) or `local.cfg` (Kiln OS):
 
 ```ini
 [ff_vds]
-serial: auto              # auto = Creator 5 VDS socket; else /dev/ttyUSB0,
+serial: auto              # auto = Creator 5 VDS socket; elsewhere the port
+                          # VDS_SET_PORT saved. Or /dev/ttyUSB0,
                           # /dev/serial/by-id/..., usb:<vid>:<pid> or usb:<port>
 #baud: 115200
 #poll_interval: 2         # seconds between status polls
@@ -190,6 +192,9 @@ What's in `printer.ff_vds`:
 | `bootloader` | True if the VDS waits for a firmware update |
 | `comm_fault` | True if the VDS reports error E001 |
 | `port`, `model` | The serial port used and the printer model ff-vds detected |
+| `port_saved` | True when the port came from `VDS_SET_PORT` |
+| `restart_needed` | True after `VDS_SET_PORT` saved a new port; a Klipper `RESTART` uses it |
+| `probe` | The last `VDS_PORTS PROBE=1`: `state` (`idle`, `running`, `done`), `id`, `found` (`port`, `version`), `lines` |
 | `max_temp`, `max_minutes` | The limits `VDS_DRY` accepts here (from `[ff_vds]`) |
 | `config` | The settings stored on the VDS, as `VDS_CONFIG` shows them (keys `A`..`J`) |
 | `raw_status` | The last status line from the VDS, unparsed |
@@ -225,6 +230,10 @@ permission), then add the VDS Dryer tile to the home screen.
   Custom (temperature and time on the keypad), Pause, Stop and auto
   dehumidify on or off.
 - A toast says when a chamber finishes drying or stops with a fault.
+- **Find the VDS on a USB port** (on the page while the VDS isn't connected,
+  and in the plugin's settings) runs `VDS_PORTS PROBE=1`. When a VDS
+  answers, it asks to use that port, saves it with `VDS_SET_PORT` and offers
+  a Klipper restart (not during a print).
 
 Every button runs a `VDS_*` command from [Commands](#commands). Installed
 HelixScreen after ff-vds? Run the installer again (Kiln:
@@ -316,16 +325,21 @@ Wiring, printer off:
    socket.
 3. Coming from the IFS-socket setup? Delete the `serial: /dev/ttyS4` and
    `take_over_ifs_port` lines, keep `[ff_vds]`, and reboot. ff-vds then
-   starts without a port and the IFS driver gets its socket back.
+   starts without a port (`serial: auto`) and the IFS driver gets its socket
+   back.
 4. Run `VDS_PORTS PROBE=1`. It names the port the VDS answers on. "No VDS
    answered" with the adapter listed: swap A and B (which wire is A isn't
    confirmed yet; a swap does no harm) and probe again.
-5. Set that port and reboot (Zmod) or RESTART (Kiln OS):
+5. Save that port and restart Klipper:
 
-```ini
-[ff_vds]
-serial: /dev/ttyUSB0      # the port VDS_PORTS PROBE=1 found (Kiln OS: usb:...)
+```text
+VDS_SET_PORT PORT=/dev/ttyUSB0
+RESTART
 ```
+
+   With HelixScreen, "Find the VDS on a USB port" on the VDS Dryer page does
+   steps 4 and 5 for you. Or set `serial: /dev/ttyUSB0` in `[ff_vds]`
+   yourself (Kiln OS: the `usb:...` name) and reboot.
 
 No `take_over_ifs_port` here: Zmod's IFS driver keeps the IFS socket.
 

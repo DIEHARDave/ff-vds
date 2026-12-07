@@ -55,7 +55,10 @@ local function new_world(opts)
         settings = { get = function() return nil end, on_change = function() end },
         printer = {
             watch = function() end,
-            get = function(k) if k == "connected" then return true end end,
+            get = function(k)
+                if k == "connected" then return true end
+                if k == "print_state" then return W.print_state or "standby" end
+            end,
         },
         widget = function(id, hooks) W.widget = hooks end,
         moonraker = {
@@ -226,9 +229,57 @@ do
     V.handlers.a_stop()
     check(V.last_toast() == "error: Unknown command", "failed gcode: toast")
 
-    -- 9. Unload cancels the subscription
+    -- 9. Unload cancels the subscription (V, below)
     on_unload()
     check(V.cancelled == true, "unload cancels the subscription")
+end
+
+-- 10. Find the VDS on a USB port, save it, restart
+do
+    local F = new_world()
+    load_plugin()
+    local idle = { state = "idle", id = 0, found = {}, lines = {} }
+    F.push(snapshot({ connected = false, error = "no port", probe = idle, port = nil }), true)
+    check(F.get("online") == 0, "find: offline")
+    F.handlers.find()
+    check(F.last_gcode() == "VDS_PORTS PROBE=1", "find: probes")
+    check(F.get("finding") == 1, "find: finding")
+    F.handlers.find()
+    check(F.last_toast():find("Already") ~= nil, "find: one probe at a time")
+    F.push({ probe = { state = "running", id = 1, found = {}, lines = {} } })
+    check(F.confirm == nil, "find: no dialog while running")
+    F.push({ probe = { state = "done", id = 1,
+        found = { { port = "/dev/ttyUSB0", version = "V1.0.3" } },
+        lines = { "/dev/ttyUSB0  VDS found, firmware V1.0.3", "/dev/ttyACM0  skipped: another program has it open" } } })
+    check(F.get("finding") == 0 and F.get("find_text"):find("ttyACM0") ~= nil, "find: result lines shown")
+    check(F.confirm ~= nil and F.confirm.o.confirm_text == "Use this port", "find: asks to use the port")
+    local ask = F.confirm
+    F.confirm = nil
+    ask.o.on_confirm()
+    check(F.last_gcode() == "VDS_SET_PORT PORT=/dev/ttyUSB0", "find: saves the port")
+    check(F.confirm ~= nil and F.confirm.title == "Restart Klipper now?", "find: offers a restart")
+    F.confirm.o.on_confirm()
+    check(F.last_gcode() == "RESTART", "find: restarts")
+    F.push({ restart_needed = true })
+    check(F.get("status"):find("restart Klipper") ~= nil, "status mentions the restart")
+
+    -- A second probe that finds nothing, and one during a print
+    F.confirm = nil
+    F.handlers.find()
+    F.push({ probe = { state = "done", id = 2, found = {}, lines = { "/dev/ttyUSB0  no VDS reply" } } })
+    check(F.confirm == nil and F.last_toast():find("No VDS answered") ~= nil, "find: nothing found")
+    F.print_state = "printing"
+    F.handlers.find()
+    F.push({ probe = { state = "done", id = 3, found = { { port = "/dev/ttyUSB1", version = "V1.0.3" } }, lines = {} } })
+    F.confirm.o.on_confirm()
+    check(F.last_toast():find("after the print") ~= nil, "find: no restart during a print")
+
+    -- ff-vds without the probe
+    local O = new_world()
+    load_plugin()
+    O.push(snapshot({ connected = false }), true)
+    O.handlers.find()
+    check(#O.gcodes == 0 and O.last_toast():find("Update ff%-vds") ~= nil, "find: old ff-vds says update")
 end
 
 print(failures == 0 and "ALL PASS" or (failures .. " FAILED"))

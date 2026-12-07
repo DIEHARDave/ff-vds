@@ -105,6 +105,15 @@ def page():
                'style_pad_gap="#space_sm" flex_flow="column" scrollable="true">' % s("content"))
     out.append('      <lv_label width="100%%" bind_text="%s" long_mode="wrap" style_text_font="#font_small" '
                'style_text_color="#text_muted"/>' % s("status"))
+    # Not connected: find the VDS on a USB port (VDS_PORTS PROBE=1)
+    out.append('      <lv_obj width="100%%" height="content" flex_flow="column" style_pad_gap="#space_xs" %s>'
+               % PLAIN)
+    out.append('        <bind_flag_if_eq subject="%s" flag="hidden" ref_value="1"/>' % s("online"))
+    out += [line for line in button("find", text="Find the VDS on a USB port", color="primary",
+                                            hide_if=[("finding", 1)], indent="        ")]
+    out.append('        <lv_label width="100%%" bind_text="%s" long_mode="wrap" style_text_font="#font_xs" '
+               'style_text_color="#text_muted"/>' % s("find_text"))
+    out.append("      </lv_obj>")
     out.append('      <lv_obj name="%s" width="100%%" height="content" flex_flow="row_wrap" '
                'style_pad_gap="#space_sm" style_pad_all="0" style_bg_opa="0" style_border_width="0" '
                'scrollable="false">' % s("chambers"))

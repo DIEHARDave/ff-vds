@@ -30,6 +30,8 @@ local function int(name, init) S[name] = helix.subject.int(name, init or 0) end
 
 str("status", "Looking for ff-vds...")
 int("online", 0)
+str("find_text", "")
+int("finding", 0)
 int("compact", 0)
 str("tile_a", "VDS")
 str("tile_b", "")
@@ -57,6 +59,8 @@ local was_running = {}       -- per chamber, for the "finished" toast
 local user_stopped = {}      -- per chamber: a stop or pause from this screen
 local custom = { temp = 55, hours = 8 }
 local page = nil
+local find_id = nil          -- the probe id "Find the VDS" waits for
+local find_result            -- defined with "Finding the VDS" below
 
 local function trim(s)
     if type(s) ~= "string" then return "" end
@@ -195,6 +199,82 @@ local function show_presets()
     end
 end
 
+-- Finding the VDS on a USB port ------------------------------------------------------
+-- ff-vds's VDS_PORTS PROBE=1 asks each free USB serial port for a VDS and puts
+-- the answer in printer.ff_vds.probe; VDS_SET_PORT saves the port for
+-- serial: auto, used from the next Klipper restart.
+
+local function busy_printing()
+    local s = helix.printer.get("print_state")
+    return s == "printing" or s == "paused"
+end
+
+local function offer_restart()
+    if busy_printing() then
+        helix.ui.toast("Port saved. Restart Klipper after the print to use it", "success")
+        return
+    end
+    helix.ui.confirm("Restart Klipper now?",
+        "ff-vds uses the saved port after a Klipper restart.",
+        { confirm_text = "Restart", on_confirm = function() gcode("RESTART") end })
+end
+
+local function use_port(port)
+    if gcode("VDS_SET_PORT PORT=" .. port) then offer_restart() end
+end
+
+find_result = function()
+    local pr = vds.probe
+    if find_id == nil or type(pr) ~= "table" then return end
+    if pr.state == "running" then
+        S.finding:set(1)
+        return
+    end
+    if pr.state ~= "done" or (tonumber(pr.id) or 0) < find_id then return end
+    find_id = nil
+    S.finding:set(0)
+    local lines = type(pr.lines) == "table" and pr.lines or {}
+    S.find_text:set(table.concat(lines, "\n"))
+    local found = type(pr.found) == "table" and pr.found or {}
+    local first = found[1]
+    if type(first) ~= "table" or trim(first.port) == "" then
+        helix.ui.toast("No VDS answered on the USB ports. Check the adapter wiring (swap A and B)", "warning")
+        return
+    end
+    local port = trim(first.port)
+    if port == trim(vds.port) and vds.connected then
+        helix.ui.toast("The VDS is already connected on " .. port, "success")
+        return
+    end
+    local more = #found > 1 and string.format(" (%d VDS answered; this is the first)", #found) or ""
+    helix.ui.confirm("VDS found",
+        string.format("A VDS answered on %s, firmware %s%s. Use this port?", port,
+            trim(first.version) ~= "" and trim(first.version) or "?", more),
+        { confirm_text = "Use this port", on_confirm = function() use_port(port) end })
+end
+
+local function find_vds()
+    if vds.connected == nil then
+        helix.ui.toast("ff-vds is not on this printer", "error")
+        return
+    end
+    if type(vds.probe) ~= "table" then
+        helix.ui.toast("Update ff-vds first: this version can't search the USB ports", "warning")
+        return
+    end
+    if find_id ~= nil then
+        helix.ui.toast("Already looking for the VDS")
+        return
+    end
+    if gcode("VDS_PORTS PROBE=1") then
+        find_id = (tonumber(vds.probe.id) or 0) + 1
+        S.finding:set(1)
+        S.find_text:set("Looking for the VDS on the USB ports...")
+    end
+end
+
+helix.ui.on("find", find_vds)
+
 local function refresh()
     local online = vds.connected == true and not vds.bootloader
     S.online:set(online and 1 or 0)
@@ -209,6 +289,9 @@ local function refresh()
         status = "VDS connected" .. (trim(vds.version) ~= "" and (", firmware " .. trim(vds.version)) or "")
         if vds.comm_fault then status = status .. ". The VDS reports E001 (screen communication)" end
     end
+    if vds.restart_needed then
+        status = status .. ". A new port is saved: restart Klipper to use it"
+    end
     S.status:set(status)
     for _, c in ipairs(CHAMBERS) do show_chamber(c) end
     if not online then
@@ -216,6 +299,7 @@ local function refresh()
         S.tile_b:set("")
     end
     show_presets()
+    find_result()
 end
 
 -- Buttons ----------------------------------------------------------------------------
@@ -344,7 +428,8 @@ local function start()
     end
     subscription = helix.moonraker.subscribe({
         [OBJECT] = { "connected", "bootloader", "comm_fault", "error", "version", "config",
-                     "chamber_a", "chamber_b", "max_temp", "max_minutes" },
+                     "chamber_a", "chamber_b", "max_temp", "max_minutes", "port", "probe",
+                     "restart_needed" },
     }, function(update, snapshot)
         if gen ~= generation then return end
         merge(update, snapshot)

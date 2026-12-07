@@ -457,6 +457,7 @@ def test_probe():
     try:
         g.cmds['VDS_PORTS'](Stub.GCmd(g, {'PROBE': '1'}))
         assert 'Probing' in g.out[-1], g.out[-1]
+        assert obj.status['probe']['state'] in ('running', 'done')
         assert wait_for(lambda: g.out[-1].startswith("VDS_PORTS probe:"))
     finally:
         vds.list_ports, vds.open_device_paths = orig
@@ -465,11 +466,71 @@ def test_probe():
     assert "%s  VDS found, firmware V1.0.3" % vds_path in out
     assert "%s  no VDS reply" % silent_path in out
     assert "%s  skipped: another program has it open" % busy_path in out
-    assert "serial: %s" % vds_path in out
+    assert "VDS_SET_PORT PORT=%s" % vds_path in out
     assert obj.probing is False
+    pr = obj.status['probe']
+    assert pr['state'] == 'done' and pr['id'] == 1, pr
+    assert pr['found'] == [{'port': vds_path, 'version': 'V1.0.3'}], pr
     for fd in (s1, s2, s3):
         os.close(fd)
     print("probe OK")
+
+
+def test_set_port():
+    import tempfile
+    d = tempfile.mkdtemp()
+    cfg_file = os.path.join(d, 'printer.cfg')
+    port_file = os.path.join(d, vds.PORT_FILE)
+
+    def printer():
+        pr = Stub.Printer()
+        pr.get_start_args = lambda: {'config_file': cfg_file}
+        return pr
+
+    orig = vds.detect_model
+    vds.detect_model = lambda: 'ad5x'
+    try:
+        pr = printer()
+        obj = vds.VDS(Stub.Config(pr, {}))
+        assert obj.port is None and obj.status['port_saved'] is False
+        g = pr.gcode
+        for bad in ('ttyUSB0', '/dev/tty USB0'):
+            try:
+                g.cmds['VDS_SET_PORT'](Stub.GCmd(g, {'PORT': bad}))
+                raise AssertionError("accepted %r" % (bad,))
+            except Exception as e:
+                assert 'must be' in str(e), e
+        g.cmds['VDS_SET_PORT'](Stub.GCmd(g, {'PORT': '/dev/ttyUSB7'}))
+        assert 'RESTART' in g.out[-1], g.out[-1]
+        assert obj.status['restart_needed'] is True
+        with open(port_file) as f:
+            assert f.read() == '/dev/ttyUSB7\n'
+        # After a RESTART: serial: auto (or none) uses the saved port
+        obj = vds.VDS(Stub.Config(printer(), {'serial': 'auto'}))
+        assert obj.port == '/dev/ttyUSB7' and obj.status['port_saved'] is True
+        assert obj.status['error'] is None
+        # An explicit serial: wins and refuses to save
+        pr = printer()
+        obj = vds.VDS(Stub.Config(pr, {'serial': '/dev/ttyS4'}))
+        assert obj.port == '/dev/ttyS4' and obj.status['port_saved'] is False
+        try:
+            pr.gcode.cmds['VDS_SET_PORT'](Stub.GCmd(pr.gcode, {'PORT': '/dev/ttyUSB0'}))
+            raise AssertionError("explicit serial: not refused")
+        except Exception as e:
+            assert 'Delete the serial: line' in str(e), e
+        # NONE removes it
+        pr = printer()
+        obj = vds.VDS(Stub.Config(pr, {}))
+        pr.gcode.cmds['VDS_SET_PORT'](Stub.GCmd(pr.gcode, {'PORT': 'NONE'}))
+        assert not os.path.exists(port_file)
+        # The Creator 5 keeps its socket
+        vds.detect_model = lambda: 'c5'
+        pr = printer()
+        obj = vds.VDS(Stub.Config(pr, {}))
+        assert obj.port == vds.C5_PORT
+    finally:
+        vds.detect_model = orig
+    print("set port OK")
 
 
 if __name__ == '__main__':
@@ -479,3 +540,4 @@ if __name__ == '__main__':
     test_entry_points()
     test_end_to_end()
     test_probe()
+    test_set_port()
