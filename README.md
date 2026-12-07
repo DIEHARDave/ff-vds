@@ -309,9 +309,11 @@ What the adapter must be:
 
 Wiring, printer off:
 
-1. Connect the VDS cable's ground wire to the adapter's GND and its two data
-   wires to A and B. Leave the socket's +24 V pin unconnected (the VDS doesn't
-   use it, and 24 V destroys the adapter).
+1. Connect the VDS cable's two data wires to A and B and its ground wire to
+   the signal GND. On the gear-page adapter that is terminals 1 (A), 2 (B)
+   and 3 (GND); leave 4 (power GND) and 5 (5V) empty. Leave the socket's
+   +24 V pin unconnected too (the VDS doesn't use it, and 24 V destroys the
+   adapter).
 2. Which data wire is A isn't confirmed yet. If `VDS_STATUS` reports no
    reply, swap A and B. A swap does no harm.
 3. Plug the adapter into the printer, the IFS back into its socket, and run
