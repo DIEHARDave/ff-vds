@@ -963,8 +963,7 @@ class VDS:
         lines += ["%s  %s" % p for p in ports] or ["no USB serial ports found"]
         if self.platform == 'kiln':
             if own_kernel():
-                lines.append("Kiln OS: use the /dev/... name (usb:... names "
-                             "are only for the stock kernel)")
+                lines.append("Kiln OS: use the /dev/serial/by-id/... name")
             else:
                 lines.append("Kiln OS is running its stock fallback kernel, "
                              "which has no USB serial drivers: a USB adapter "
