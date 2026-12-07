@@ -336,6 +336,12 @@ def test_detection():
         assert 'serial' in str(e)
     g.cmds['VDS_PORTS'](Stub.GCmd(g, {}))
     assert g.out[-1].startswith('VDS_PORTS') and 'Kiln' in g.out[-1]
+    # A mistyped port (zero for S) must show as such, not as "no reply"
+    bad = vds.VDS(Stub.Config(Stub.Printer(), {'serial': '/dev/tty04',
+                                               'poll_interval': 1}), 'zmod')
+    assert bad._transact('M14') is None
+    bad._handle_status(None)
+    assert 'does not exist' in bad.status['error'], bad.status['error']
     print("detection OK")
 
 

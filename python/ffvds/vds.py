@@ -300,6 +300,7 @@ class VDS:
         self.thread = None
         self.running = False
         self.ser = None
+        self.open_error = None
         self.status = {
             'connected': False, 'bootloader': False, 'comm_fault': False,
             'version': None, 'last_update': 0., 'error': setup_error,
@@ -415,14 +416,23 @@ class VDS:
                       "allow_stock_screen: True" % (STOCK_SCREEN,),
                 connected=False)
             return False
+        if self.port.startswith('/') and not os.path.exists(self.port):
+            self.open_error = (
+                "%s does not exist. Check 'serial:' in [ff_vds] (IFS socket "
+                "on the AD5X: /dev/ttyS4, letter S). VDS_PORTS lists ports"
+                % (self.port,))
+            self._post_status(error=self.open_error, connected=False)
+            return False
         try:
             port = usb_serial.make_port(self.port, self.baud)
             port.open()
             self.ser = port
+            self.open_error = None
             return True
         except (SerialError, OSError) as e:
-            self._post_status(error="open %s: %s" % (self.port, e),
-                              connected=False)
+            # Kept so the status poll does not replace it with "no reply"
+            self.open_error = "open %s: %s" % (self.port, e)
+            self._post_status(error=self.open_error, connected=False)
             self.ser = None
             return False
 
@@ -516,7 +526,8 @@ class VDS:
         now_info = {}
         if line is None:
             now_info = {'connected': False,
-                        'error': 'no reply from VDS on %s' % (self.port,)}
+                        'error': self.open_error or
+                        'no reply from VDS on %s' % (self.port,)}
         elif parsed is None:
             now_info = {'connected': True,
                         'error': 'unparsed status: %s' % (line[:120],)}
