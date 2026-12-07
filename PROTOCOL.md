@@ -162,13 +162,32 @@ Per chamber, stride 0x18 (A at +0x00, B at +0x18):
 
 Then +0x30 = comm fault (status token 2 != 0), +0x31 = bootloader mode.
 
+## Seen on a real VDS (2026-12-07)
+
+VDS firmware `V1.0.3_2026.9.28_Alpha` in an AD5X IFS socket (`/dev/ttyS4`), ff-vds on Zmod.
+`M16`, `M22`, `M10`, `M11`, `M12`, `M13` and the `M14` poll all answer as described above.
+
+| Step | Chamber A in `M14` (v0..v10) | Notes |
+|---|---|---|
+| idle | `0 0 27 21 0 0 150 0 0 0 0` | v2 = humidity 27 %, v3 = 21 °C, v6 = 150 total minutes |
+| drying (`M10`) | `2 2 22 44 60 0 150 0 0 0 0` | v0 = 2, v1 = 2, heating, v4 = 60 minutes left |
+| after `M12 C0` (pause) | `3 2 18 45 58 0 150 0 0 0 0` | **v0 = 3**, v1 stays 2, v4 keeps counting |
+| after `M11 C0` (stop) | `0 0 20 35 0 0 150 0 0 0 0` | all back to idle; v6 unchanged |
+
+`M13 C1 L1` set chamber B's v5 to 1 and `L0` back to 0. With humidity mode on, chamber B
+(29 %, limit A/B = 50/30 %) did not start: it was under its limit.
+
+Confirmed: v2 humidity, v3 temperature, v4 minutes left, v5 humidity mode, `M11` stops.
+Not settled: whether v0 = 3 means *paused* or a drying phase such as *at temperature*
+(the chamber was at 45 °C when it read 3); whether v4 runs on while paused.
+
 ## Open questions (need a capture from a real VDS)
 
 1. Everything above, on real hardware: both sources are static analysis.
 2. What `M15 C<a> S<b>` does, if the VDS accepts it at all.
 3. What the M21 C and D flags do inside the VDS.
-4. How a paused chamber (M12) shows in M14 v1, and whether anything other than a new M10
-   resumes it.
+4. A paused chamber (M12) keeps v1 = 2 and reads v0 = 3 (once, see above). Still open: is v0 = 3
+   "paused" or "at temperature", does v4 count down while paused, and what resumes it.
 5. The VDS socket pinout and logic level. Neither source covers it. This must be known before
    anyone wires a USB-serial adapter to a VDS on an AD5X.
 
