@@ -253,6 +253,11 @@ permission), then add the VDS Dryer tile to the home screen.
   answers, it asks to use that port, saves it with `VDS_SET_PORT` and offers
   a Klipper restart (not during a print).
 
+HelixScreen 1.2 and later read `ff_vds` themselves and show the VDS in
+their own Dryer widget and filament screens. On those builds this plugin
+steps aside so the VDS isn't shown twice: its tile and page point to
+HelixScreen's Dryer widget, and only **Find the VDS on a USB port** stays.
+
 Every button runs a `VDS_*` command from [Commands](#commands). Installed
 HelixScreen after ff-vds? Run the installer again (Kiln: `RESTART`).
 

@@ -7,8 +7,16 @@
 -- time, pause, stop, and turn auto-dehumidify on or off. Every button runs
 -- one of ff-vds's VDS_* G-code commands, so the plugin needs only the gcode
 -- permission; the readings come from the ff_vds status object.
+--
+-- HelixScreen 1.2 and later read ff_vds themselves and show the VDS in their
+-- own Dryer screens. There the tile and page step aside and point to those, so
+-- the VDS isn't shown twice; "Find the VDS" still works, since port setup
+-- stays with ff-vds.
 
 local OBJECT = "ff_vds"
+-- Guard on helix.dryer itself: builds before 1.2 don't have it.
+local NATIVE = helix.dryer ~= nil and helix.dryer.native(OBJECT) == true
+local NATIVE_TEXT = "HelixScreen shows the VDS itself: use its Dryer widget"
 local CHAMBERS = { "a", "b" }
 -- ff-vds's VDS_DRY limits when the status object has none (ff-vds 0.1.0)
 local TEMP_MIN, TEMP_MAX = 45, 85
@@ -296,7 +304,10 @@ local function refresh()
     end
     S.status:set(status)
     for _, c in ipairs(CHAMBERS) do show_chamber(c) end
-    if not online then
+    if NATIVE then
+        S.tile_a:set("VDS: see the Dryer widget")
+        S.tile_b:set("")
+    elseif not online then
         S.tile_a:set(vds.connected == false and "VDS not connected" or "VDS")
         S.tile_b:set("")
     end
@@ -392,6 +403,10 @@ for _, c in ipairs(CHAMBERS) do
 end
 
 helix.ui.on("open", function()
+    if NATIVE then
+        helix.ui.toast(NATIVE_TEXT)
+        return
+    end
     if page and page.is_open() then return end
     page = helix.ui.overlay("ff-vds__page", { on_close = function() page = nil end })
 end)

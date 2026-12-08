@@ -61,6 +61,10 @@ local function new_world(opts)
             end,
         },
         widget = function(id, hooks) W.widget = hooks end,
+        -- opts.native: nil = a build without helix.dryer, true/false = what native() answers
+        dryer = opts.native ~= nil and {
+            native = function(object) W.native_asked = object; return opts.native end,
+        } or nil,
         moonraker = {
             query = function(want)
                 local st = {}
@@ -280,6 +284,32 @@ do
     O.push(snapshot({ connected = false }), true)
     O.handlers.find()
     check(#O.gcodes == 0 and O.last_toast():find("Update ff%-vds") ~= nil, "find: old ff-vds says update")
+end
+
+-- 11. HelixScreen reads ff_vds itself: tile and page point there, Find still works
+do
+    local N = new_world({ native = true })
+    load_plugin()
+    check(N.native_asked == "ff_vds", "native: asks about ff_vds")
+    N.push(snapshot({ probe = { state = "idle", id = 0, found = {}, lines = {} } }), true)
+    check(N.get("tile_a") == "VDS: see the Dryer widget" and N.get("tile_b") == "",
+        "native: tile points to the Dryer widget")
+    N.handlers.open()
+    check(N.overlays == 0 and N.last_toast():find("Dryer widget") ~= nil, "native: open points there too")
+    N.handlers.find()
+    check(N.last_gcode() == "VDS_PORTS PROBE=1", "native: find still probes")
+
+    local P = new_world({ native = false })
+    load_plugin()
+    P.push(snapshot(), true)
+    check(P.get("tile_a"):find("°C") ~= nil, "not native: tile shows chamber A")
+    P.handlers.open()
+    check(P.overlays == 1, "not native: open shows the page")
+
+    local Q = new_world()
+    load_plugin()
+    Q.push(snapshot(), true)
+    check(Q.get("tile_a"):find("°C") ~= nil, "no helix.dryer: tile shows chamber A")
 end
 
 print(failures == 0 and "ALL PASS" or (failures .. " FAILED"))
