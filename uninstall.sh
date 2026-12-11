@@ -23,9 +23,11 @@ done
 
 echo "ff-vds Klipper module links removed"
 
+# The VDS Dryer screen plugin link of v0.2.3 and older (HelixScreen now
+# shows the VDS itself)
 for d in /opt/config /usr/data/config; do
-    if [ -d "$d/mod_data" ]; then
-        sh "$PLUGIN_DIR/helixscreen/link.sh" --remove "$d" || true
-        break
+    t="$d/helixscreen/plugins/ff-vds"
+    if [ -L "$t" ]; then
+        case "$(readlink "$t")" in */helixscreen/ff-vds) rm "$t" ;; esac
     fi
 done

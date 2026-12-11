@@ -30,9 +30,12 @@ if [ -f "$MOONRAKER_CONF" ] && grep -qx '\[include ff-vds\.conf\]' "$MOONRAKER_C
 fi
 rm -f "${CONFIG_DIR}/ff-vds.conf"
 
-msg "Removing the HelixScreen part"
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-sh "${REPO_DIR}/helixscreen/link.sh" --remove "$CONFIG_DIR" || true
+# The VDS Dryer screen plugin link of v0.2.3 and older (HelixScreen now
+# shows the VDS itself)
+OLD_LINK="${CONFIG_DIR}/helixscreen/plugins/ff-vds"
+if [ -L "$OLD_LINK" ]; then
+    case "$(readlink "$OLD_LINK")" in */helixscreen/ff-vds) rm "$OLD_LINK" ;; esac
+fi
 
 msg "Restarting Moonraker and Klipper"
 sudo systemctl restart moonraker

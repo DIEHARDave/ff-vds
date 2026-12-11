@@ -46,13 +46,4 @@ if [ "$linked" -eq 0 ]; then
     exit 1
 fi
 
-# The HelixScreen part (VDS Dryer), where HelixScreen is installed
-for d in /opt/config /usr/data/config; do
-    if [ -d "$d/mod_data" ]; then
-        sh "$PLUGIN_DIR/helixscreen/link.sh" "$d" \
-            || echo "ff-vds: the HelixScreen part was not linked (the printer part is installed)" >&2
-        break
-    fi
-done
-
 echo "ff-vds installed. Reboot the printer to load it."

@@ -5,11 +5,7 @@
 # ff_vds.py at the top of the repository instead.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import logging
-import os
 import sys
-
-PLUGIN_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 
 def load_config(config):
@@ -19,9 +15,4 @@ def load_config(config):
         if name == "ffvds" or name.startswith("ffvds."):
             del sys.modules[name]
     from ffvds import vds
-    # The VDS Dryer screen plugin, when HelixScreen is here. Klipper runs
-    # as klipper, which owns config/helixscreen: no root part needed.
-    note = vds.link_kiln_screen(PLUGIN_DIR)
-    if note:
-        logging.info("ff-vds (HelixScreen): %s", note)
     return vds.load_config(config, "kiln")

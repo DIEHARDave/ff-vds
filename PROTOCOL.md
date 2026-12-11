@@ -187,7 +187,7 @@ Second run, target 70 °C for 120 minutes (the chamber reached 70 °C in about 2
 
 A third run, paused at 70 °C: `3 2 12 70 118`, one minute later `3 2 13 57 116`, two minutes
 later `3 2 14 55 115`. **v4 keeps counting down while paused** (about a minute per minute),
-although the time left on the VDS screen stays the same. ff-vds and the VDS Dryer screen show
+although the time left on the VDS screen stays the same. ff-vds shows
 no time left while paused.
 
 The tester saw the heater and the timer stop on the VDS screen. A new `M10` restarted the

@@ -216,55 +216,28 @@ def own_kernel(cmdline='/proc/cmdline'):
         return False
 
 
-KILN_CONFIG = '/home/klipper/printer_data/config'
 SCREEN_ID = 'ff-vds'
 
 
-def link_kiln_screen(plugin_dir, config_dir=KILN_CONFIG):
-    """Kiln OS: links config/helixscreen/plugins/ff-vds (the VDS Dryer
-    screen plugin) to the plugin's helixscreen/ff-vds through config/plugins,
-    Kiln's link to /data/ad5x/plugins, so it stays inside Moonraker's config
-    root. Run as klipper at each Klipper start; does nothing without
-    HelixScreen or when the link is already right. A message when it
-    changed something or failed, else None."""
-    screen = os.path.join(config_dir, 'helixscreen')
-    if not os.path.isdir(screen):
-        return None
-    source = os.path.join('..', '..', 'plugins',
-                          os.path.basename(plugin_dir.rstrip('/')),
-                          'helixscreen', SCREEN_ID)
-    plugins = os.path.join(screen, 'plugins')
-    target = os.path.join(plugins, SCREEN_ID)
+def remove_old_screen_link(config_dir):
+    """Removes config/helixscreen/plugins/ff-vds, the link to the VDS Dryer
+    screen plugin that ff-vds v0.2.3 and older installed. HelixScreen 1.2
+    and later show the VDS themselves, so ff-vds no longer ships a screen
+    plugin and the old link points at nothing. Only a link into an ff-vds
+    helixscreen folder is removed. A message when it removed something or
+    failed, else None."""
+    target = os.path.join(config_dir, 'helixscreen', 'plugins', SCREEN_ID)
     try:
-        if os.path.islink(target) and os.readlink(target) == source:
+        if not os.path.islink(target):
             return None
-        if not os.path.isfile(os.path.join(plugin_dir, 'helixscreen',
-                                           SCREEN_ID, 'manifest.json')):
-            return "no helixscreen/%s/manifest.json in %s" % (SCREEN_ID,
-                                                             plugin_dir)
-        if not os.path.islink(os.path.join(config_dir, 'plugins')):
-            return ("%s/plugins is not Kiln's link to /data/ad5x/plugins"
-                    % (config_dir,))
-        if not os.path.isdir(plugins):
-            os.mkdir(plugins)
-        note = ""
-        if os.path.islink(target):
-            os.remove(target)
-        elif os.path.exists(target):
-            # A copy put there by hand: kept next to the plugins folder,
-            # not in it (the screen would see a second plugin).
-            backup = os.path.join(screen, '%s-plugin-backup-%s' % (
-                SCREEN_ID, time.strftime('%Y%m%d-%H%M%S')))
-            os.rename(target, backup)
-            note = " (the copy that was there is now %s)" % (backup,)
-        os.symlink(source, target)
-        if not os.path.isfile(os.path.join(target, 'manifest.json')):
-            os.remove(target)
-            return "the link %s -> %s does not resolve" % (target, source)
-        return ("linked %s -> %s%s. Turn it on in HelixScreen: Settings > "
-                "Plugins > VDS Dryer" % (target, source, note))
+        source = os.readlink(target).rstrip('/')
+        if not source.endswith(os.path.join('helixscreen', SCREEN_ID)):
+            return None
+        os.remove(target)
+        return ("removed %s -> %s; HelixScreen shows the VDS in its own "
+                "Dryer widget" % (target, source))
     except OSError as e:
-        return "can't link the screen plugin: %s" % (e,)
+        return "can't remove the old screen plugin link %s: %s" % (target, e)
 
 
 def by_id_names(by_id='/dev/serial/by-id'):
@@ -442,6 +415,10 @@ class VDS:
         port = config.get('serial', 'auto')
         self.serial_explicit = port != 'auto'
         self.port_file = self._port_file_path()
+        if self.port_file:
+            note = remove_old_screen_link(os.path.dirname(self.port_file))
+            if note:
+                logging.info("ff-vds: %s", note)
         saved = read_saved_port(self.port_file) if self.port_file else None
         self.port_saved = False
         setup_error = None

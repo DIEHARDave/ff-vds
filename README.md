@@ -76,8 +76,7 @@ git clone https://github.com/DIEHARDave/ff-vds.git
 ```
 
 Then in the console: `ENABLE_PLUGIN NAME=ff-vds`. Kiln enables it and
-restarts Klipper, which also links the VDS Dryer screen plugin where
-HelixScreen is installed. Plug the adapter in and run `VDS_PORTS PROBE=1`.
+restarts Klipper. Plug the adapter in and run `VDS_PORTS PROBE=1`.
 Save the port it finds with `VDS_SET_PORT`, or put it in your own config
 (`local.cfg`), and RESTART:
 
@@ -87,9 +86,7 @@ serial: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0   # the name VDS_PORTS 
 ```
 
 Updates come through Software Updates in Mainsail/Fluidd (`ff-vds`).
-To remove it: `DISABLE_PLUGIN NAME=ff-vds`. The screen plugin's link
-(`config/helixscreen/plugins/ff-vds`) stays; delete it after
-`REMOVE_PLUGIN`.
+To remove it: `DISABLE_PLUGIN NAME=ff-vds`.
 
 v0.2.1 and older had a root part (`ENABLE_PLUGIN NAME=ff-vds ROOT=1`). If
 you enabled it that way, `DISABLE_PLUGIN NAME=ff-vds`, then
@@ -225,41 +222,16 @@ Each chamber:
 | `faults`, `fault_codes` | Lists, empty when all is well, for example `thermistor` / `E003` |
 | `control_state`, `raw` | Raw values for debugging |
 
-## HelixScreen: VDS Dryer
-
-Where HelixScreen is installed, the installers (Zmod `install.sh`,
-`klipper/install.sh`, and on Kiln OS the plugin itself at each Klipper
-start) also link the
-**VDS Dryer** screen plugin from `helixscreen/ff-vds` into
-`config/helixscreen/plugins`. It updates with ff-vds. Turn it on in
-HelixScreen: Settings > Plugins > VDS Dryer (it asks for the G-code
-permission), then add the VDS Dryer tile to the home screen.
-
-![VDS Dryer tile on the HelixScreen home screen, both chambers drying](docs/images/helixscreen-home.png)
-
-![VDS Dryer page: a card per chamber with readings, time left and the drying buttons](docs/images/helixscreen-page.png)
-
-*An AD5X with Zmod, both chambers drying (screenshots from a tester).*
-
-- The tile shows both chambers: temperature, humidity, and time left while
-  drying. Tap it for the page.
-- The page has a card per chamber: state, readings, time left, total drying
-  time and faults, and buttons for the VDS's own PLA / PETG / ABS presets,
-  Custom (temperature and time on the keypad), Pause, Stop and auto
-  dehumidify on or off.
-- A toast says when a chamber finishes drying or stops with a fault.
-- **Find the VDS on a USB port** (on the page while the VDS isn't connected,
-  and in the plugin's settings) runs `VDS_PORTS PROBE=1`. When a VDS
-  answers, it asks to use that port, saves it with `VDS_SET_PORT` and offers
-  a Klipper restart (not during a print).
+## HelixScreen
 
 HelixScreen 1.2 and later read `ff_vds` themselves and show the VDS in
-their own Dryer widget and filament screens. On those builds this plugin
-steps aside so the VDS isn't shown twice: its tile and page point to
-HelixScreen's Dryer widget, and only **Find the VDS on a USB port** stays.
+their own Dryer widget and filament screens. ff-vds is only the driver: it
+no longer ships a screen plugin of its own.
 
-Every button runs a `VDS_*` command from [Commands](#commands). Installed
-HelixScreen after ff-vds? Run the installer again (Kiln: `RESTART`).
+v0.2.3 and older linked a **VDS Dryer** screen plugin into
+`config/helixscreen/plugins/ff-vds`. ff-vds removes that link at the next
+Klipper start (and the uninstallers remove it too). If HelixScreen still
+lists VDS Dryer under Settings > Plugins, turn it off there.
 
 ## Testing
 
@@ -368,8 +340,7 @@ VDS_SET_PORT PORT=/dev/ttyUSB0
 RESTART
 ```
 
-   With HelixScreen, "Find the VDS on a USB port" on the VDS Dryer page does
-   steps 4 and 5 for you. Or set `serial: /dev/ttyUSB0` in `[ff_vds]`
+   Or set `serial: /dev/ttyUSB0` in `[ff_vds]`
    yourself (the `/dev/serial/by-id/...` name VDS_PORTS lists stays the same
    if you move the adapter to another USB port; Kiln OS on the stock kernel:
    the `usb:...` name) and reboot.
@@ -394,8 +365,6 @@ same design as the AD5X IFS. Details, including what is still a guess, are in
 
 ```sh
 python3 test_ff_vds.py                # Linux/WSL; runs against a fake VDS on a pty
-lua tests/helixscreen_harness.lua     # the VDS Dryer screen plugin, fake HelixScreen API
-python3 helixscreen/make_ui.py        # rewrites the page XML after editing the script
 ```
 
 No dependencies beyond the Python standard library (Zmod: 3.8, Kiln OS:

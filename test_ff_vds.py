@@ -562,39 +562,31 @@ def test_kiln_ports():
     print("kiln ports OK")
 
 
-def test_kiln_screen_link():
+def test_old_screen_link():
     import shutil
     import tempfile
     d = tempfile.mkdtemp()
     try:
-        data = os.path.join(d, 'data', 'plugins')
-        plugin = os.path.join(data, 'ff-vds')
-        os.makedirs(os.path.join(plugin, 'helixscreen', 'ff-vds'))
-        open(os.path.join(plugin, 'helixscreen', 'ff-vds', 'manifest.json'),
-             'w').close()
-        config = os.path.join(d, 'config')
-        os.mkdir(config)
         # No HelixScreen: nothing to do
-        assert vds.link_kiln_screen(plugin, config) is None
-        os.mkdir(os.path.join(config, 'helixscreen'))
-        # Without Kiln's config/plugins link: refused
-        assert "Kiln's link" in vds.link_kiln_screen(plugin, config)
-        os.symlink(data, os.path.join(config, 'plugins'))
-        assert vds.link_kiln_screen(plugin, config).startswith('linked')
-        target = os.path.join(config, 'helixscreen', 'plugins', 'ff-vds')
-        assert os.readlink(target) == os.path.join(
-            '..', '..', 'plugins', 'ff-vds', 'helixscreen', 'ff-vds')
-        assert os.path.isfile(os.path.join(target, 'manifest.json'))
-        # Already right: no change
-        assert vds.link_kiln_screen(plugin, config) is None
-        # A copy put there by hand is moved aside
+        assert vds.remove_old_screen_link(d) is None
+        plugins = os.path.join(d, 'helixscreen', 'plugins')
+        os.makedirs(plugins)
+        target = os.path.join(plugins, 'ff-vds')
+        # The old link (dangling now that helixscreen/ is gone): removed
+        os.symlink('../../mod_data/plugins/ff-vds/helixscreen/ff-vds', target)
+        assert vds.remove_old_screen_link(d).startswith('removed')
+        assert not os.path.lexists(target)
+        # A link somewhere else, or a real folder: left alone
+        os.symlink('/somewhere/else', target)
+        assert vds.remove_old_screen_link(d) is None
+        assert os.path.islink(target)
         os.remove(target)
         os.mkdir(target)
-        note = vds.link_kiln_screen(plugin, config)
-        assert 'plugin-backup' in note and os.path.islink(target)
+        assert vds.remove_old_screen_link(d) is None
+        assert os.path.isdir(target)
     finally:
         shutil.rmtree(d)
-    print("kiln screen link OK")
+    print("old screen link OK")
 
 
 if __name__ == '__main__':
@@ -606,4 +598,4 @@ if __name__ == '__main__':
     test_probe()
     test_set_port()
     test_kiln_ports()
-    test_kiln_screen_link()
+    test_old_screen_link()
