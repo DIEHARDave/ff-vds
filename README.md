@@ -228,6 +228,16 @@ HelixScreen 1.2 and later read `ff_vds` themselves and show the VDS in
 their own Dryer widget and filament screens. ff-vds is only the driver: it
 no longer ships a screen plugin of its own.
 
+The screenshots below are HelixScreen's own screens. HelixScreen reads the
+VDS data through ff-vds (the `ff_vds` object) and drives the VDS with
+ff-vds commands.
+
+![HelixScreen home screen with the VDS humidity widget: 27% RH, not drying](docs/images/helixscreen-home.png)
+
+![HelixScreen Flashforge VDS page, chamber A idle: 29 °C, 22% RH, PLA preset ready to start](docs/images/helixscreen-vds-idle.png)
+
+![HelixScreen Flashforge VDS page, chamber B drying: 45 °C to 50 °C, 8:00 left](docs/images/helixscreen-vds-drying.png)
+
 v0.2.3 and older linked a **VDS Dryer** screen plugin into
 `config/helixscreen/plugins/ff-vds`. ff-vds removes that link at the next
 Klipper start (and the uninstallers remove it too). If HelixScreen still
