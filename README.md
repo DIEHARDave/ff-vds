@@ -33,7 +33,7 @@ HelixScreen and macros. It can also start and stop drying from G-code.
 | Creator 5 / 5 Pro with Zmod and **HelixScreen** (or headless) | VDS cable in the printer's VDS socket (`/dev/ttyS3`, found automatically) | Ready to test |
 | Creator 5 / 5 Pro with Zmod and the **stock screen** | same | Not supported: the stock screen opens the VDS port itself. ff-vds will not open the port while it runs |
 | AD5X, VDS in the **IFS socket** | IFS unplugged, VDS cable in its socket (`/dev/ttyS4`) | **Works** (one tester, Zmod), see [below](#vds-in-the-ad5x-ifs-socket) |
-| AD5X with Zmod, **IFS and VDS together** | USB to RS-485 adapter (`/dev/ttyUSB0`) | Wiring known, adapter route not yet tested, see [below](#ad5x-ifs-and-vds-together) |
+| AD5X with Zmod, **IFS and VDS together** | USB to RS-485 adapter (`/dev/ttyUSB0`), or the IFS socket with the IFS units on a LaneTag Hub over USB | Wiring known, neither route tested yet, see [below](#ad5x-ifs-and-vds-together) |
 | AD5X with Kiln OS, IFS and VDS together | USB to RS-485 adapter (`/dev/serial/by-id/...` or `/dev/ttyUSB0`) | Same |
 
 | Any Klipper printer (Voron, Sovol, Pi, ...) | USB to RS-485 adapter (`/dev/ttyUSB*`) | Installer ready ([below](#install-on-other-klipper-printers)); adapter route not yet tested |
@@ -303,7 +303,19 @@ printer off, plug the IFS back in.
 
 ### AD5X: IFS and VDS together
 
-The AD5X has one IFS socket. To keep the IFS in it and still run the VDS,
+The AD5X has one IFS socket. Two ways to run both:
+
+- **IFS units on a [LaneTag Hub](https://github.com/DIEHARDave/lanetag-hub)
+  over USB, VDS in the socket** (Zmod with
+  [zmod_afc_full](https://github.com/DIEHARDave/zmod_afc_full)'s
+  `ifs_port` set to the hub's `/dev/serial/by-id/...` path): the socket is
+  free, so the VDS goes in it with `serial: /dev/ttyS4` and **no**
+  `take_over_ifs_port`. ff-vds sees that Zmod's IFS driver moved to USB and
+  leaves it running. The IFS units then need their own 24 V supply (the
+  socket powered them).
+- **IFS in the socket, VDS on a USB to RS-485 adapter**, below.
+
+To keep the IFS in the socket and still run the VDS,
 connect the VDS through a **USB to RS-485 adapter** in one of the printer's
 USB ports. The adapter we use is on the
 [gear page](https://projects.die-hard.net/gear) (Amazon affiliate link).

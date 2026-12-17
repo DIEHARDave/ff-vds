@@ -396,6 +396,32 @@ def test_ifs_port():
     obj, _ = make({'mcu ifs': Obj()}, {})
     assert obj.thread is None and 'mcu ifs' in obj.status['error']
 
+    # Zmod's zmod_ifs moved to USB (zmod_afc_full ifs_port, a LaneTag Hub):
+    # the IFS socket is free for the VDS, no opt-in, zmod_ifs keeps running
+    import types
+    mod = types.ModuleType('fake_zmod_ifs')
+    mod.PORT = '/dev/serial/by-id/usb-Seeed_hub-if00'
+    sys.modules['fake_zmod_ifs'] = mod
+    ZmodIfs = type('ZmodIfs', (), {'__module__': 'fake_zmod_ifs'})
+    zi = ZmodIfs()
+    zi.stop_thread = False
+    zi.ifs = True
+    obj, printer = make({'zmod_ifs': zi}, {})
+    assert obj.thread is not None, obj.status.get('error')
+    assert zi.stop_thread is False and zi.ifs is True
+    printer.handlers['klippy:disconnect']()
+    # ... and a VDS set to that USB port is refused, even with the opt-in:
+    # zmod_ifs keeps it (that is the IFS), the error names the free socket
+    obj, _ = make({'zmod_ifs': zi}, {'serial': mod.PORT,
+                                     'take_over_ifs_port': True})
+    assert obj.thread is None and 'is free now' in obj.status['error']
+    assert zi.stop_thread is False and zi.ifs is True
+    # ifs_port: /dev/ttyS4 (the socket, set explicitly): still refused
+    mod.PORT = '/dev/ttyS4'
+    obj, _ = make({'zmod_ifs': zi}, {})
+    assert obj.thread is None and 'take_over_ifs_port' in obj.status['error']
+    del sys.modules['fake_zmod_ifs']
+
     # an IFS driver on another port does not matter
     ki = Obj()
     ki.serial_port = '/dev/ttyS4'

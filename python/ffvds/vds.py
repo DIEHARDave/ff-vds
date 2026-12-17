@@ -16,6 +16,7 @@
 import logging
 import os
 import queue
+import sys
 import threading
 import time
 
@@ -540,6 +541,15 @@ class VDS:
         self.thread.start()
         self._enqueue(['M16'], self._on_version, quiet=True)
 
+    @staticmethod
+    def _zmod_ifs_port(zmod_ifs):
+        """The port Zmod's zmod_ifs opens: its module's PORT, which
+        zmod_afc_full's ifs_port moves (a LaneTag Hub on USB, leaving the
+        IFS socket free for a VDS). The IFS socket when it can't be read."""
+        mod = sys.modules.get(type(zmod_ifs).__module__)
+        port = getattr(mod, 'PORT', None)
+        return port if isinstance(port, str) and port else IFS_PORT
+
     def _check_ifs_port(self):
         """Error text when an IFS driver owns our port, else None. Stops
         Zmod's zmod_ifs thread when take_over_ifs_port is set."""
@@ -557,7 +567,17 @@ class VDS:
                     "socket, add '[ifs]' 'enable: False' to local.cfg and "
                     "RESTART" % (self.port,))
         zmod_ifs = lookup('zmod_ifs', None)
-        if zmod_ifs is not None and port == os.path.realpath(IFS_PORT):
+        zmod_port = (self._zmod_ifs_port(zmod_ifs)
+                     if zmod_ifs is not None else None)
+        if zmod_port is not None and port == os.path.realpath(zmod_port) \
+                and os.path.realpath(zmod_port) != os.path.realpath(IFS_PORT):
+            # The IFS moved to that port on purpose (zmod_afc_full
+            # ifs_port, a LaneTag Hub on USB): never stop it
+            return ("Zmod's zmod_ifs uses %s for the IFS (zmod_afc_full "
+                    "ifs_port). Set 'serial:' in [ff_vds] to the VDS's own "
+                    "port: the IFS socket, %s, is free now" % (
+                        self.port, IFS_PORT))
+        if zmod_port is not None and port == os.path.realpath(zmod_port):
             if not self.take_over_ifs_port:
                 return ("Zmod's zmod_ifs keeps polling %s even with the IFS "
                         "unplugged. For a VDS in the IFS socket, set "
