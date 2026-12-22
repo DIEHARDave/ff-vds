@@ -176,6 +176,9 @@ own macros or dashboards.
 **In the temperature graph.** The two chamber temperatures show up in
 Mainsail and Fluidd as normal temperature sensors, `VDS_A` and `VDS_B`. There
 is nothing to set up. Humidity isn't a temperature, so it isn't in the graph.
+They are the temperatures the VDS shows on its own screen, not raw sensor
+readings: within 2 °C of the target the VDS reports the target, so a flat line
+at the target means "close to it". See [PROTOCOL.md](PROTOCOL.md#vds-firmware-versions).
 
 **In macros.** ff-vds keeps everything the dryer reports in Klipper under
 `printer.ff_vds`. For example:
