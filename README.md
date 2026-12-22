@@ -146,7 +146,8 @@ section.
 | `VDS_SET_CONFIG E=55 F=480` | Changes stored settings. Run `VDS_CONFIG` first |
 | `VDS_CLEAR_COUNTERS` | Resets both chambers' total drying time |
 | `VDS_FACTORY_RESET CONFIRM=1` | Factory reset of the VDS |
-| `VDS_SEND CMD="M16"` | Experimental raw command. `M17` (bootloader) is always blocked: a VDS left in its bootloader only recovers through a printer-driven firmware update. `M20` needs `CONFIRM=1` |
+| `VDS_FLASH FILE=VDS_V1.0.5.hex [CONFIRM=1] [FORCE=1]` | Experimental. Updates the VDS firmware, see [Updating the VDS firmware](#updating-the-vds-firmware). Without `CONFIRM=1` it only checks the file |
+| `VDS_SEND CMD="M16"` | Experimental raw command. `M17` (bootloader) is always blocked: it leaves the VDS waiting for new firmware, which `VDS_FLASH` sends. `M20` needs `CONFIRM=1` |
 
 ## Options
 
@@ -203,6 +204,7 @@ What's in `printer.ff_vds`:
 | `port_saved` | True when the port came from `VDS_SET_PORT` |
 | `restart_needed` | True after `VDS_SET_PORT` saved a new port; a Klipper `RESTART` uses it |
 | `probe` | The last `VDS_PORTS PROBE=1`: `state` (`idle`, `running`, `done`), `id`, `found` (`port`, `version`), `lines` |
+| `flash` | The last `VDS_FLASH`: `state` (`idle`, `running`, `done`, `failed`), `progress` (0–100), `file`, `message`, `log` (lines) |
 | `max_temp`, `max_minutes` | The limits `VDS_DRY` accepts here (from `[ff_vds]`) |
 | `config` | The settings stored on the VDS, as `VDS_CONFIG` shows them (keys `A`..`J`) |
 | `raw_status` | The last status line from the VDS, unparsed |
@@ -221,6 +223,43 @@ Each chamber:
 | `total_drying_minutes` | Drying time counted by the VDS; `VDS_CLEAR_COUNTERS` resets it |
 | `faults`, `fault_codes` | Lists, empty when all is well, for example `thermistor` / `E003` |
 | `control_state`, `raw` | Raw values for debugging |
+
+## Updating the VDS firmware
+
+> ⚠️ **EXPERIMENTAL:** tested against a simulated VDS only, not a real one
+> yet. Flashforge publishes no VDS release notes, so there's no telling what
+> a new version changes. Only update if you have a reason to.
+
+A Creator 5 on stock firmware updates the VDS by itself after a printer
+update. Everywhere else (an AD5X, or a Creator 5 with Zmod or Kiln OS, where
+the stock screen program doesn't run) `VDS_FLASH` does it with a
+`VDS_V*.hex` file. Creator 5 firmware updates carry one in their control
+package.
+
+1. Upload the `.hex` file to the config folder in Mainsail or Fluidd (the
+   gcodes folder works too).
+2. Stop both chambers (`VDS_STOP CHAMBER=BOTH`) and don't start a print.
+3. Check the file: `VDS_FLASH FILE=VDS_V1.0.5.hex`. Nothing goes to the VDS
+   yet. ff-vds checks that the file is complete and is VDS firmware: it must
+   start at the VDS's firmware address (0x08005000) and contain the VDS's
+   version reply. A file for the IFS or a printer board is refused.
+4. Flash it: `VDS_FLASH FILE=VDS_V1.0.5.hex CONFIRM=1`. It takes under a
+   minute and reports 25, 50 and 75 %, then the version the VDS reports.
+
+Keep the VDS and the printer powered while it runs, and don't restart
+Klipper.
+
+If it fails, the message says what state the VDS is in:
+
+- **Nothing was written:** the VDS firmware is untouched. If `VDS_STATUS`
+  says the VDS is in bootloader mode, run the same command again: ff-vds
+  skips `M17` then.
+- **The VDS firmware is incomplete:** the VDS can't dry until an update
+  finishes. Switch the VDS off and on, then run
+  `VDS_FLASH FILE=VDS_V1.0.5.hex CONFIRM=1 FORCE=1`. `FORCE=1` skips `M17`
+  and works when the VDS doesn't answer at all.
+
+How it works is in [PROTOCOL.md](PROTOCOL.md#firmware-update).
 
 ## HelixScreen
 
@@ -387,6 +426,8 @@ same design as the AD5X IFS. Details, including what is still a guess, are in
 
 ```sh
 python3 test_ff_vds.py                # Linux/WSL; runs against a fake VDS on a pty
+python3 test_flash.py                 # VDS_FLASH against a fake VDS bootloader
+VDS_HEX=VDS_V1.0.5.hex python3 test_flash.py   # also a real image (never commit one)
 ```
 
 No dependencies beyond the Python standard library (Zmod: 3.8, Kiln OS:

@@ -52,7 +52,7 @@ The internal command enum of the stock screen is in brackets.
 | M15 [11] | `M15` | Clear both chambers' cumulative drying time (status field v6) (wiki) | `M15 ok.` |
 | M15 [4] | `M15 C<a> S<b>` | *Unknown.* The stock screen has a builder for it but no UI caller. The wiki lists only the plain `M15` | `... ok.` |
 | M16 [5] | `M16` | Firmware version | `M16 ok. V1.0.1`. The stock screen also accepts `V<version>_<suffix>` and shows the text up to `_` |
-| M17 [6] | `M17` | Enter the bootloader for a firmware update. The VDS writes a flag, resets and **never replies** (wiki). **Never send by hand:** a VDS waiting in its bootloader only recovers through a full printer-driven update | none |
+| M17 [6] | `M17` | Enter the bootloader for a firmware update. The VDS writes a flag and resets. The wiki says it **never replies**; the stock screen still waits 2 s for an `ok.` line. **Never send by hand:** the VDS then waits in its bootloader until a firmware update finishes (`VDS_FLASH`, below) | none (wiki) |
 | M18 [10] | `M18 C<0\|1>` | Fan control (wiki). Sets or clears two hardware output bits together, with inverted polarity: `C0` sets them, `C1` clears them. No stock UI caller | `M18 ok.` |
 | M19 | `M19` | Reserved. Empty handler (wiki) | none |
 | M20 [9] | `M20` | Factory reset: restore defaults, stop any running chamber, persist | `M20 ok.` |
@@ -124,7 +124,40 @@ soften." Those limits are UI-side; the VDS limit is 85 °C.
 
 After each printer update the stock firmware compares the M16 reply with the version in a
 `VDS_V*.hex` file from the update package. A mismatch starts a flash through M17, with no dialog
-on the screen (wiki). ff-vds never flashes the VDS and blocks M17 in `VDS_SEND`.
+on the screen (wiki). ff-vds blocks M17 in `VDS_SEND`; `VDS_FLASH` runs the update below.
+
+How the stock screen flashes the VDS (traced in `firmwareExe` 2026-12-22; Creator 5 control
+packages 1.2.9 and 1.3.0 ship `VDS_V1.0.1_0.hex`):
+
+1. If the status reply contains `Boot`, the VDS already waits in its bootloader: skip to step 3.
+2. `M17` on the normal link. The stock screen waits up to 2 s for a reply line and checks `ok.`.
+3. It stops polling, closes the port and starts a thread with a built-in copy of Flashforge's
+   `IAPCommand` on `/dev/ttyS3`, **115200 8N1**. The standalone `IAPCommand` that the same
+   control package uses for the printer's boards (and the AD5X uses for its IFS and toolhead
+   board) opens its port at 8E1 instead.
+4. It reads whatever the bootloader prints for up to 3 s.
+5. Sync: send `C` (0x43); the bootloader answers 0x06 (ready) or 0x07 (`Update :HD`: refused,
+   the stock screen stops without writing). One byte read with a 5 s timeout; 2 tries, then 2
+   more.
+6. The image in 1030-byte frames: 0x01, sequence number (u8 from 0), byte count of the block
+   (u16 LE; 1024 except the last), 1024 data bytes padded with 0xFF, CRC-16/XMODEM (poly 0x1021,
+   init 0) of those 1024 bytes (u16 LE). After each frame: wait 300 ms, read one byte; 0x06 =
+   next frame, anything else or nothing in 5 s = send the same frame once more, then give up.
+7. End: 0x04, answered with 0x06. Nothing more is sent: like the AD5X IFS, the VDS starts the
+   new firmware itself (Kiln OS's flasher sends `A` here only for the AD5X toolhead board). On
+   failure the stock screen reopens the port and polls again.
+
+Frames carry no address: blocks are cut from the hex file's first address on, and the bootloader
+writes them from its application start. VDS images start at **0x08005000** (a 20 KB bootloader
+below; 1.0.1 and 1.0.5 both have the stack at 0x200022c8 and the reset vector at 0x0800512d).
+IFS and Creator 5 board images start at 0x08010000. 1.0.5 is 28,784 bytes (29 frames) and says
+`M16 ok. V%d.%d.%d_2026.10.22_Alpha`; apart from that version text, 1.0.1 and 1.0.5 contain the
+same strings.
+
+`VDS_FLASH` follows these steps with two changes: it flushes input before `C` instead of after
+it, and it skips other bytes while waiting for the sync answer. Before sending anything it
+checks the file: valid Intel hex, one image from 0x08005000 below 0x08010000, a stack pointer
+in RAM, a reset vector into the image, and the `M16 ok.` reply text.
 
 ## Code map (firmwareExe virtual addresses)
 

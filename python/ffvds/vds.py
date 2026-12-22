@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 
+from . import flash
 from .transport import serial_port, usb_serial
 from .transport.serial_port import SerialError
 
@@ -62,8 +63,14 @@ PORT_FILE = 'ff-vds-port.txt'
 # Seconds between tries to read a still unknown version (M16) or config (M22)
 INFO_RETRY = 30.
 # Commands never sent through VDS_SEND
-BLOCKED_RAW = ('M17',)          # enters the VDS bootloader
+BLOCKED_RAW = ('M17',)          # enters the bootloader (VDS_FLASH sends it)
 CONFIRM_RAW = ('M20',)          # factory reset
+# Seconds the VDS gets to start its new firmware after an update, and tries
+# to read its version then
+APP_START_WAIT = 2.
+VERSION_TRIES = 5
+# Lines of the last update's log kept in the status
+FLASH_LOG_LINES = 40
 
 
 ######################################################################
@@ -453,6 +460,7 @@ class VDS:
         self.info_next = 0.
         self.probing = False
         self.probe_id = 0
+        self.flashing = False
         self.baud = config.getint('baud', 115200)
         self.poll_interval = config.getfloat('poll_interval', 2., minval=0.1)
         self.timeout = config.getfloat('timeout', MIN_TIMEOUT,
@@ -483,6 +491,10 @@ class VDS:
             'probe': {'state': 'idle', 'id': 0, 'found': [], 'lines': []},
             # A port VDS_SET_PORT saved that needs a RESTART to be used
             'restart_needed': False,
+            # Last VDS_FLASH: state 'idle' | 'running' | 'done' | 'failed',
+            # progress 0..100, file, message, log (lines)
+            'flash': {'state': 'idle', 'progress': 0, 'file': None,
+                      'message': None, 'log': []},
         }
         heaters = self.printer.load_object(config, 'heaters')
         heaters.add_sensor_factory(
@@ -520,6 +532,8 @@ class VDS:
                             desc=self.cmd_VDS_PORTS_help)
         gc.register_command('VDS_SET_PORT', self.cmd_VDS_SET_PORT,
                             desc=self.cmd_VDS_SET_PORT_help)
+        gc.register_command('VDS_FLASH', self.cmd_VDS_FLASH,
+                            desc=self.cmd_VDS_FLASH_help)
 
     # ------------------------------------------------------------------
     # Worker thread (all serial I/O happens here)
@@ -601,7 +615,10 @@ class VDS:
         if self.thread is not None:
             self.thread.join(2.)
             self.thread = None
-        self._close()
+        # A running update keeps the port until it ends: closing it under
+        # the transfer would leave the VDS with half a firmware
+        if not self.flashing:
+            self._close()
 
     def _open(self):
         if self.ser is not None:
@@ -639,6 +656,16 @@ class VDS:
 
     def _close(self):
         if self.ser is not None:
+            # The transport opens ttys exclusively (TIOCEXCL), and that
+            # outlives the close while any other fd is open on the port:
+            # clear it, or the next open fails with EBUSY
+            fd = getattr(self.ser, 'fd', None)
+            if fd is not None:
+                try:
+                    import fcntl, termios
+                    fcntl.ioctl(fd, termios.TIOCNXCL)
+                except Exception:
+                    pass
             try:
                 self.ser.close()
             except Exception:
@@ -680,6 +707,10 @@ class VDS:
                 item = 'poll'
             if item is None:
                 break
+            if isinstance(item, dict) and 'flash' in item:
+                self._run_flash(item['flash'], item['send_m17'])
+                next_poll = 0.
+                continue
             if item == 'poll':
                 next_poll = time.time() + self.poll_interval
                 line = self._transact('M14')
@@ -715,6 +746,8 @@ class VDS:
     def _enqueue(self, cmds, callback=None, quiet=False):
         if self.port is None:
             raise self.gcode.error("ff_vds: " + self.status['error'])
+        if self.flashing:
+            raise self.gcode.error("ff_vds: a VDS firmware update is running")
         if self.thread is None:
             raise self.gcode.error("ff_vds: not running: %s" % (
                 self.status['error'] or "Klipper not ready",))
@@ -832,6 +865,11 @@ class VDS:
             lines.append(txt)
         if st['version']:
             lines.append("firmware %s" % (st['version'],))
+        fl = st['flash']
+        if fl['state'] == 'running':
+            lines.append("firmware update running: %d%%" % (fl['progress'],))
+        elif fl['state'] == 'failed':
+            lines.append("last firmware update failed: %s" % (fl['message'],))
         gcmd.respond_info("\n".join(lines))
 
     cmd_VDS_DRY_help = ("Start drying: VDS_DRY CHAMBER=A|B|BOTH TEMP=<C> "
@@ -925,9 +963,9 @@ class VDS:
         cmd = gcmd.get('CMD').strip()
         word = cmd.split()[0].upper() if cmd else ''
         if word in BLOCKED_RAW:
-            raise gcmd.error("%s is blocked (the VDS reboots into its "
-                             "bootloader and only a printer-driven firmware "
-                             "update recovers it)" % word)
+            raise gcmd.error("%s is blocked: the VDS restarts into its "
+                             "bootloader and waits for new firmware. "
+                             "VDS_FLASH updates the firmware" % word)
         if word in CONFIRM_RAW and gcmd.get_int('CONFIRM', 0) != 1:
             raise gcmd.error("%s needs CONFIRM=1" % word)
         self._enqueue([cmd])
@@ -943,7 +981,10 @@ class VDS:
                  "error: %s" % (st['error'],),
                  "version: %s" % (st['version'],),
                  "raw M14: %s" % (st['raw_status'],),
-                 "config: %s" % (st['config'],)]
+                 "config: %s" % (st['config'],),
+                 "flash: %s %s%% %s: %s" % (
+                     st['flash']['state'], st['flash']['progress'],
+                     st['flash']['file'], st['flash']['message'])]
         for name in ('a', 'b'):
             ch = st['chamber_' + name]
             if ch is not None:
@@ -969,6 +1010,9 @@ class VDS:
         if probe:
             if self.probing:
                 raise gcmd.error("VDS_PORTS: a probe is already running")
+            if self.flashing:
+                raise gcmd.error("VDS_PORTS: a VDS firmware update is "
+                                 "running")
             lines.append("Probing the free ports for a VDS (M16, about %ds "
                          "each)..." % (int(self.timeout),))
         elif ports:
@@ -1070,6 +1114,201 @@ class VDS:
         gcmd.respond_info("VDS: port %s saved in %s. %s" % (
             port, self.port_file, "RESTART to use it"
             if port != self.port else "Already in use"))
+
+    # ------------------------------------------------------------------
+    # Firmware update
+    # ------------------------------------------------------------------
+    def _flash_dirs(self):
+        """Folders a relative FILE= is looked up in: the config folder (where
+        Mainsail/Fluidd upload into 'config'), then the gcodes folder."""
+        dirs = []
+        try:
+            cfg = self.printer.get_start_args().get('config_file')
+            if cfg:
+                dirs.append(os.path.dirname(os.path.abspath(cfg)))
+        except Exception:
+            pass
+        sd = self.printer.lookup_object('virtual_sdcard', None)
+        sd_dir = getattr(sd, 'sdcard_dirname', None)
+        if sd_dir:
+            dirs.append(sd_dir)
+        return dirs
+
+    def _find_flash_file(self, name):
+        if os.path.isabs(name):
+            return name if os.path.isfile(name) else None
+        for d in self._flash_dirs():
+            path = os.path.join(d, name)
+            if os.path.isfile(path):
+                return path
+        return None
+
+    def _flash_blocker(self, force):
+        """Why an update can't start now, or None."""
+        if self.flashing:
+            return "an update is already running"
+        if self.probing:
+            return "VDS_PORTS PROBE=1 is running"
+        if self.thread is None:
+            return "ff-vds is not running: %s" % (
+                self.status['error'] or "Klipper not ready",)
+        ps = self.printer.lookup_object('print_stats', None)
+        if ps is not None:
+            now = getattr(self.reactor, 'monotonic', time.monotonic)()
+            if ps.get_status(now).get('state') in ('printing', 'paused'):
+                return "the printer is printing"
+        st = self.status
+        busy = [n for n in ('A', 'B') if st['chamber_' + n.lower()]
+                and st['chamber_' + n.lower()]['state'] != 'idle']
+        if busy and st['connected'] and not st['bootloader']:
+            return ("chamber %s is not idle: VDS_STOP CHAMBER=BOTH first"
+                    % (" and ".join(busy),))
+        if not st['connected'] and not force:
+            return ("the VDS does not answer on %s. If it waits in its "
+                    "bootloader after a failed update, switch it off and on "
+                    "and add FORCE=1 (skips M17)" % (self.port,))
+        return None
+
+    cmd_VDS_FLASH_help = ("Update the VDS firmware: VDS_FLASH FILE=VDS_V1.0.5"
+                          ".hex checks the file, add CONFIRM=1 to flash it")
+    def cmd_VDS_FLASH(self, gcmd):
+        name = (gcmd.get('FILE', '') or '').strip()
+        if not name:
+            raise gcmd.error(
+                "VDS_FLASH: FILE= is needed: a VDS_V*.hex file uploaded to "
+                "the config folder, or a full path")
+        path = self._find_flash_file(name)
+        if path is None:
+            raise gcmd.error("VDS_FLASH: %s not found (looked in %s)" % (
+                name, ", ".join(self._flash_dirs()) or "no folders"))
+        try:
+            image = flash.load_image(path)
+        except flash.FlashError as e:
+            raise gcmd.error("VDS_FLASH: %s. Nothing was sent" % (e,))
+        confirm = gcmd.get_int('CONFIRM', 0, minval=0, maxval=1)
+        force = gcmd.get_int('FORCE', 0, minval=0, maxval=1)
+        st = self.status
+        current = ("in its bootloader" if st['bootloader'] else
+                   "on firmware %s" % (st['version'],) if st['version'] else
+                   "connected" if st['connected'] else "not answering")
+        lines = ["VDS_FLASH: %s" % (image.summary(),),
+                 "The VDS on %s is %s." % (self.port, current)]
+        if image.version and image.version == st['version']:
+            lines.append("It already runs %s." % (image.version,))
+        if not confirm:
+            problem = self._flash_blocker(force)
+            if problem:
+                lines.append("Can't flash now: %s." % (problem,))
+            lines.append(
+                "The file checks out; nothing was sent. To flash it, run "
+                "VDS_FLASH FILE=%s CONFIRM=1%s. It takes about a minute: "
+                "keep the VDS and the printer powered until it reports done."
+                % (name, " FORCE=1" if force else ""))
+            gcmd.respond_info("\n".join(lines))
+            return
+        problem = self._flash_blocker(force)
+        if problem:
+            raise gcmd.error("VDS_FLASH: %s" % (problem,))
+        send_m17 = not (st['bootloader'] or force)
+        self.flashing = True
+        self.status['flash'] = {'state': 'running', 'progress': 0,
+                                'file': image.name, 'message': None,
+                                'log': []}
+        lines.append("Starting the update%s. Keep the VDS and the printer "
+                     "powered until it reports done." % (
+                         "" if send_m17 else
+                         " (no M17: the bootloader should be waiting)"))
+        gcmd.respond_info("\n".join(lines))
+        self.queue.put({'flash': image, 'send_m17': send_m17})
+
+    def _flash_post(self, **kw):
+        """Worker thread: update status['flash'] in the reactor; 'line'
+        appends to its log, 'say' prints to the console."""
+        line = kw.pop('line', None)
+        say = kw.pop('say', None)
+        if line:
+            LOG.info("ff_vds: flash: %s", line)
+
+        def apply(eventtime):
+            fl = dict(self.status['flash'])
+            fl.update(kw)
+            if line:
+                fl['log'] = (fl['log'] + [line])[-FLASH_LOG_LINES:]
+            self.status['flash'] = fl
+            if 'state' in kw and kw['state'] != 'running':
+                self.flashing = False
+            if say:
+                self.gcode.respond_info(say)
+        self.reactor.register_async_callback(apply)
+
+    def _run_flash(self, image, send_m17):
+        """Worker thread: the whole update, then a version check."""
+        marks = set()
+
+        def progress(done, total):
+            pct = done * 100 // total
+            say = None
+            for mark in (25, 50, 75):
+                if pct >= mark and mark not in marks:
+                    marks.add(mark)
+                    say = "VDS_FLASH: %d%% (%d/%d blocks)" % (pct, done, total)
+            self._flash_post(progress=pct, say=say)
+
+        error = None
+        flasher = None
+        try:
+            if not self._open():
+                raise flash.FlashError("can't open %s: %s" % (
+                    self.port, self.open_error or "see VDS_STATUS"))
+            flasher = flash.Flasher(self.ser,
+                                    log=lambda t: self._flash_post(line=t),
+                                    progress=progress)
+            flasher.run(image, send_m17)
+        except flash.FlashError as e:
+            error = e
+            # After a serial error start over with a fresh open
+            self._close()
+        if error is not None:
+            hint = []
+            if error.written:
+                hint.append(
+                    "The VDS firmware is incomplete now and the VDS can't "
+                    "dry until an update finishes. Switch the VDS off and "
+                    "on, then run VDS_FLASH FILE=%s CONFIRM=1 FORCE=1"
+                    % (image.name,))
+            else:
+                if 'nothing was written' not in str(error):
+                    hint.append("Nothing was written")
+                if flasher is not None and flasher.m17_sent:
+                    hint.append(
+                        "The VDS may be waiting in its bootloader: "
+                        "VDS_STATUS shows it, and VDS_FLASH then skips M17 "
+                        "(add FORCE=1 if the VDS doesn't answer at all)")
+            msg = ". ".join([str(error)] + hint)
+            self._flash_post(state='failed', message=msg, line=str(error),
+                             say="VDS_FLASH failed: %s" % (msg,))
+            return
+        self._flash_post(progress=100, line="transfer complete")
+        # The bootloader starts the new firmware; read its version
+        time.sleep(APP_START_WAIT)
+        version = None
+        for _ in range(VERSION_TRIES):
+            version = parse_version(self._transact('M16'))
+            if version is not None:
+                break
+            time.sleep(1.)
+        self.info_next = 0.         # re-read the presets (M22) too
+        self._post_status(version=version, config=None)
+        if version is None:
+            msg = ("transfer complete, but the VDS doesn't answer M16 yet; "
+                   "check VDS_STATUS")
+        elif image.version and version != image.version:
+            msg = ("transfer complete, but the VDS reports %s, not %s"
+                   % (version, image.version))
+        else:
+            msg = "done, the VDS runs %s" % (version,)
+        self._flash_post(state='done', message=msg, line=msg,
+                         say="VDS_FLASH: %s" % (msg,))
 
     def _port_file_path(self):
         try:
