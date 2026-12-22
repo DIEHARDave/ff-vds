@@ -78,14 +78,14 @@ M14 ok. <comm_fault> A:<v0> <v1> <v2> ... <v10> B:<v0> <v1> ... <v10>
 | v0 | Run state of a second control list inside the VDS (wiki) | `control_state` | ignored (`readStatus` skips index 0) |
 | v1 | State: 2 = timed drying, 1 = drying started by humidity mode, other = idle | `state` | `MainWindow:DryingCheck` pops "Chamber A drying completed" when the drying flag drops (3× debounce) |
 | v2 | Relative humidity, % | `humidity` | shown next to `water.png` |
-| v3 | Temperature, °C | `temperature` | shown next to `temp_32.png` |
+| v3 | Temperature, °C: the value the VDS shows on its own screen, not the raw sensor reading. Within 2 °C of the target it reports the target (see [VDS firmware versions](#vds-firmware-versions)) | `temperature` | shown next to `temp_32.png` |
 | v4 | Remaining time, minutes | `remaining_minutes` | shown as `HH:MM` under "Remaining time" |
 | v5 | Humidity mode enabled (wiki) | `humidity_mode` | stored, not shown |
 | v6 | Cumulative drying time, minutes; cleared by `M15` (wiki) | `total_drying_minutes` | stored, not shown |
 | v7 | Fault: humidity sensor reply failed its data check | `humidity_sensor` | E002 (A) / E006 (B) |
-| v8 | Fault: thermistor open or shorted. Temperature reads 0 and the VDS pauses the chamber | `thermistor` | E003 / E007 |
-| v9 | Fault: over-temperature, above 99.99 °C | `over_temperature` | E004 / E008 |
-| v10 | Fault: a fan runs but reports too few speed pulses for 3 check periods. The VDS pauses the chamber | `fan` | E005 / E009 |
+| v8 | Fault: thermistor open or shorted (its reading is outside the lookup table). Temperature reads 0 and the run ends: v1 drops to idle (the wiki says the chamber pauses) | `thermistor` | E003 / E007 |
+| v9 | Fault: temperature. Set when the averaged temperature is above 99.99 °C, and also when a timer check finds the chamber more than 5 °C below its target (heating failure). Firmware 1.0.1 flags it and keeps drying; 1.0.5 ends the run like v8 and v10 | `over_temperature` | E004 / E008 |
+| v10 | Fault: a fan runs but reports too few speed pulses for 3 check periods. The run ends (wiki: pauses) | `fan` | E005 / E009 |
 
 UI error codes: E001 = 0x219, then A faults 0x21a–0x21d, B faults 0x21e–0x221.
 
@@ -158,6 +158,28 @@ same strings.
 it, and it skips other bytes while waiting for the sync answer. Before sending anything it
 checks the file: valid Intel hex, one image from 0x08005000 below 0x08010000, a stack pointer
 in RAM, a reset vector into the image, and the `M16 ok.` reply text.
+
+### VDS firmware versions
+
+Flashforge publishes no VDS release notes. What changed from 1.0.1 (the `VDS_V1.0.1_0.hex` in
+Creator 5 control packages 1.2.9 and 1.3.0) to 1.0.5 (`VDS_V1.0.5.hex`, built 2026-10-22, from a
+tester) comes from comparing the two images in Ghidra (Cortex-M Thumb at 0x08005000). There is
+no 1.0.3 image, so some of this may already be in 1.0.3, the version seen on a real VDS.
+
+Both images: 291 and 292 functions, 284 identical. Default settings, the 7-segment font, the
+thermistor table and every text string are the same apart from the version.
+
+| Change in 1.0.5 | Effect |
+|---|---|
+| Fault v9 now ends the drying run | 1.0.1 raised E004 / E008 and kept drying. The chamber event handler (event = fault index + 6) already ended the run for v8 (thermistor) and v10 (fan) |
+| Settings memory: 5 ms after each byte written, was 2 ms | The settings (M21 fields, counters) sit in an I2C memory chip (address 0xA0). Such chips take up to 5 ms per write, so 1.0.1 could lose a save |
+| Reported temperature capped near the top | v3 and the VDS screen: a real 85–89 °C shows as 85 °C, above 89 °C shows 4 °C less than real. For targets of 75–85 °C an overshoot up to 1.5 °C shows as the target, more shows 1.5 °C less |
+| Version on the screen at power-up | The VDS shows "105" briefly, then lights every segment (the only start-up test in 1.0.1) |
+| M16 reply | `M16 ok. V1.0.5_2026.10.22_Alpha`, printed from numbers (1.0.1: the fixed `M16 ok. V1.0.1`) |
+
+The temperature smoothing itself is older: in 1.0.1 too, v3 reports the target while the real
+temperature is within 2 °C of it, and a value pulled toward the target when it is 2–4 °C away.
+Below or above that it reports the real temperature.
 
 ## Code map (firmwareExe virtual addresses)
 
