@@ -142,6 +142,26 @@ def parse_status(line):
             return None   # the stock firmware drops incomplete frames too
     return out
 
+# Humidity (v2) and temperature (v3) readings flip by 1 between polls
+# while idle; a change this small is not worth a log line.
+STATUS_LOG_TOLERANCE = {2: 1, 3: 1}
+
+def status_changed(old_line, new_line):
+    """True if new_line differs from old_line (the last logged M14 reply)
+    by more than a 1-step humidity or temperature change."""
+    if old_line == new_line:
+        return False
+    old, new = parse_status(old_line), parse_status(new_line)
+    if (not old or not new or old.get('bootloader') or new.get('bootloader')
+            or old['comm_fault'] != new['comm_fault']):
+        return True
+    for name in ('A', 'B'):
+        for i, (a, b) in enumerate(zip(old['chambers'][name][:11],
+                                       new['chambers'][name][:11])):
+            if abs(a - b) > STATUS_LOG_TOLERANCE.get(i, 0):
+                return True
+    return False
+
 def chamber_from_values(name, vals):
     paused = vals[1] == 2 and vals[0] == CONTROL_PAUSED
     state = 'paused' if paused else STATE_NAMES.get(vals[1], 'idle')
@@ -762,10 +782,11 @@ class VDS:
 
     def _handle_status(self, line):
         # Status polls are frequent; log the raw line only when it changes
-        if self.log_traffic and line != self.last_status_line:
-            LOG.info("ff_vds: M14 << %s", line)
-        self.last_status_line = line
+        # more than the humidity/temperature reading wobbling by 1
         parsed = parse_status(line)
+        if self.log_traffic and status_changed(self.last_status_line, line):
+            LOG.info("ff_vds: M14 << %s", line)
+            self.last_status_line = line
         now_info = {}
         if line is None:
             now_info = {'connected': False,

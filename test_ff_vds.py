@@ -64,6 +64,24 @@ def test_helpers():
     print("helpers OK")
 
 
+def test_status_changed():
+    a24 = "M14 ok. 0 A:0 0 24 20 0 0 880 0 0 0 0 B:0 0 25 20 0 0 630 0 0 0 0"
+    a25 = "M14 ok. 0 A:0 0 25 20 0 0 880 0 0 0 0 B:0 0 25 20 0 0 630 0 0 0 0"
+    t19 = "M14 ok. 0 A:0 0 25 19 0 0 880 0 0 0 0 B:0 0 25 20 0 0 630 0 0 0 0"
+    a26 = "M14 ok. 0 A:0 0 26 20 0 0 880 0 0 0 0 B:0 0 25 20 0 0 630 0 0 0 0"
+    dry = "M14 ok. 0 A:0 2 24 20 0 0 880 0 0 0 0 B:0 0 25 20 0 0 630 0 0 0 0"
+    assert not vds.status_changed(a24, a24)
+    assert not vds.status_changed(a24, a25)     # humidity wobble
+    assert not vds.status_changed(a25, t19)     # temperature wobble
+    assert vds.status_changed(a24, a26)         # 2 % is a real change
+    assert vds.status_changed(a24, dry)         # state change
+    assert vds.status_changed(None, a24)        # first reply
+    assert vds.status_changed(a24, None)        # lost the VDS
+    assert vds.status_changed(a24, "M14 ok.Boot")
+    assert vds.status_changed(a24, "garbage")
+    print("status_changed OK")
+
+
 class FakeVDS(threading.Thread):
     """Answers like a VDS would (per PROTOCOL.md)."""
 
@@ -617,6 +635,7 @@ def test_old_screen_link():
 
 if __name__ == '__main__':
     test_helpers()
+    test_status_changed()
     test_detection()
     test_ifs_port()
     test_entry_points()
